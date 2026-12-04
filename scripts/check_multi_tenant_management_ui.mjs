@@ -4,10 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { checkEmbeddedMemberDirectory } from "./check_embedded_member_directory.mjs";
+import { checkDualManagementBrowser } from "./check_dual_management_browser.mjs";
 
 let input = '';
 for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
-const { origin, platformOrigin, platformCredentials, password, admins, products, member, memberId, roleName, roleId } = JSON.parse(input);
+const fixture = JSON.parse(input);
+const { origin, platformOrigin, platformCredentials, password, admins, products, member, memberId, roleName, roleId } = fixture;
 assert.match(origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
 assert.match(platformOrigin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
 assert.deepEqual(products, ['product-a', 'product-b']);
@@ -148,6 +150,7 @@ try {
   assert.equal(errors.length, 0, 'browser page errors');
   console.log('PASS tenant role grant, authorization, revocation and isolation in Chromium');
   await checkEmbeddedMemberDirectory(browser, { origin, admins, products, password, member, memberId, roleName, roleId });
+  await checkDualManagementBrowser(browser, fixture);
 } finally {
   await browser.close();
 }

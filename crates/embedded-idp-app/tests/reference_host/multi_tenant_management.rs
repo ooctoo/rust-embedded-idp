@@ -280,6 +280,25 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
     if let Some(playwright) = env::var_os("IDP_MULTI_TENANT_PLAYWRIGHT_PATH") {
         let smoke = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/check_multi_tenant_management_ui.mjs");
+        // The dual-entry acceptance uses a distinct explicit platform process
+        // against the same disposable identity schema as the tenant process.
+        let dual_platform = env::var_os("IDP_DUAL_MANAGEMENT_BROWSER").map(|_| {
+            assert!(env::var_os("IDP_EMBEDDED_MEMBERS_DEMO_DIR").is_some());
+            platform.json(
+                "POST", "/api/admin/clients/upsert", platform_token, None,
+                Some(json!({"client_id":"fixture-platform-console","client_name":"Fixture platform console",
+                    "redirect_uris":["http://127.0.0.1/callback"],"client_type":"public_desktop","pkce_required":true})),
+                200,
+            );
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            db.explicit_command(port, TenancyMode::Enabled, "/platform-api", "/platform-console");
+            let mut config: Value =
+                serde_json::from_slice(&fs::read(db.dir.join("explicit.json")).unwrap()).unwrap();
+            config["management"]["login_entry"] = json!("fixture-platform-entry");
+            config["management"]["client_id"] = json!("fixture-platform-console");
+            config["management"]["browser"]["cookie_name"] = json!("fixture_platform_admin");
+            db.start_command(port, &mut db.explicit_command_from_config(config))
+        });
         let mut runner =
             Command::new(env::var_os("IDP_MULTI_TENANT_NODE").unwrap_or_else(|| "node".into()))
                 .arg(smoke)
@@ -293,6 +312,7 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
             &json!({
                 "origin": format!("http://127.0.0.1:{}", host.port), "password":ADMIN_PASSWORD,
                 "platformOrigin": format!("http://127.0.0.1:{}", platform.port),
+                "dualPlatformOrigin": dual_platform.as_ref().map(|p| format!("http://127.0.0.1:{}", p.port)),
                 "platformCredentials": {"email":"admin@example.test","password":"Runtime-Admin123"},
                 "admins":[ADMIN_A, ADMIN_B], "products":[A, B], "member":MEMBER, "memberId":id,
                 "roleName":role["role"]["name"], "roleId":role_id

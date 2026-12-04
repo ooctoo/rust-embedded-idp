@@ -1,16 +1,42 @@
-import React, { useState, useSyncExternalStore } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { ManagementClient, TenantMemberDirectory, TenantMemberActions } from "../dist/admin.js";
 import "../dist/admin.css";
 
-const client = new ManagementClient("/api");
+const cookieDemo = location.hostname === "127.0.0.1" && new URLSearchParams(location.search).get("cookies") === "1";
+const client = new ManagementClient("/api", { mode: cookieDemo ? "cookie" : "token" });
 const products = ["product-a", "product-b"]; // The disposable demo fixture's tenant IDs.
+
+function MemberDetail({ tenant, accountId }) {
+  const [detail, setDetail] = useState();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    client.getMember(tenant, accountId).then(value => {
+      if (active) setDetail(value);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [tenant, accountId]);
+  return <section aria-label="宿主成员详情">
+    {detail ? <p>宿主详情：{detail.email}</p> : failed ? <p>读取成员详情失败。</p> : <p role="status">正在读取宿主成员详情…</p>}
+  </section>;
+}
 
 function Example() {
   const state = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
   const [tenant, setTenant] = useState(products[0]);
   const [error, setError] = useState("");
   const [choice, setChoice] = useState();
+  const [detail, setDetail] = useState();
+  const [restoring, setRestoring] = useState(cookieDemo);
+  const initial = useRef(false);
+  useEffect(() => {
+    if (!cookieDemo || initial.current) return;
+    initial.current = true;
+    void client.loadCapabilities().then(() => client.restore()).catch(error => {
+      if (error?.status !== 401) setError("无法恢复管理会话。");
+    }).finally(() => setRestoring(false));
+  }, []);
   const [refreshKey, setRefreshKey] = useState(0);
   async function run(action) {
     setError("");
@@ -19,6 +45,8 @@ function Example() {
   const session = state.session;
   const chosen = choice && session?.tenant_id === tenant && choice.session === session?.session_id &&
     choice.tenant === tenant ? choice.account : undefined;
+  const activeDetail = detail && !state.selecting && !state.sessionChanged && session?.tenant_id === tenant &&
+    detail.session === session?.session_id && detail.tenant === tenant ? detail.account : undefined;
   return <main style={{ maxWidth: 920, margin: "20px auto", padding: "0 12px" }}>
     <h1>宿主的租户成员页</h1>
     {error && <p role="alert">{error}</p>}
@@ -31,22 +59,27 @@ function Example() {
     }}>
       <label htmlFor="demo-email">管理邮箱</label><input id="demo-email" name="email" type="email" required />
       <label htmlFor="demo-password">管理密码</label><input id="demo-password" name="password" type="password" required />
-      <button>管理登录</button>
+      <button disabled={restoring}>管理登录</button>
     </form>}
     {state.selecting && products.map(id => <button key={id} onClick={() => void run(() => client.selectTenant(id))}>进入 {id}</button>)}
-    {session && <button onClick={() => void run(() => client.logout())}>退出管理</button>}
+    {session && <button onClick={() => { setChoice(undefined); setDetail(undefined); void run(() => client.logout()); }}>退出管理</button>}
     <label htmlFor="demo-target">宿主目标租户</label>
-    <select id="demo-target" value={tenant} onChange={event => { setChoice(undefined); setTenant(event.target.value); }}>
+    <select id="demo-target" value={tenant} onChange={event => { setChoice(undefined); setDetail(undefined); setTenant(event.target.value); }}>
       {products.map(id => <option key={id}>{id}</option>)}
     </select>
     <TenantMemberDirectory client={client} tenant={tenant} refreshKey={refreshKey} renderMemberActions={member => <>
       <button aria-label={"选择 " + member.email} onClick={() => setChoice({
         tenant, session: session?.session_id, account: member.account_id,
       })}>选中</button>
+      <button aria-label={"宿主详情 " + member.email} onClick={() => setDetail({
+        tenant, session: session?.session_id, account: member.account_id,
+      })}>查看宿主详情</button>
       <TenantMemberActions client={client} tenant={tenant} member={member} status roles
         onStatusChanged={() => setRefreshKey(key => key + 1)} />
     </>} />
     {chosen && <p role="status">宿主选择：{chosen}</p>}
+    {activeDetail && <MemberDetail key={JSON.stringify([tenant, session.session_id, activeDetail])}
+      tenant={tenant} accountId={activeDetail} />}
   </main>;
 }
 
