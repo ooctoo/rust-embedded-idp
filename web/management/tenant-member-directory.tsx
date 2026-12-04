@@ -1,29 +1,22 @@
-import { useCallback, useId, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useId, useState, type ReactNode } from "react";
 import { Alert, Button, Card, Form, Input, Table, Tag, Typography } from "antd";
 import { ManagementError, type ManagementClient, type Member } from "./client";
 import { useCursorPage } from "./pagination";
 import { ReadState } from "./workflow";
+import { useTenantMemberScope } from "./tenant-member-scope";
 
 export type TenantMemberDirectoryClient = Pick<ManagementClient, "getSnapshot" | "subscribe" | "listMembers">;
 export interface TenantMemberDirectoryProps {
   client: TenantMemberDirectoryClient;
   tenant: string;
+  /** Change after a host write to reload this filter from the first page. */
+  refreshKey?: string | number;
   /** Host-supplied row actions. The component never runs a management write. */
   renderMemberActions?: (member: Readonly<Member>) => ReactNode;
 }
 
 const accountStatus = { active: "启用", pending_verification: "待验证", disabled: "停用", closed: "已关闭" };
 const memberStatus = { active: "有效", suspended: "暂停", removed: "已移除" };
-const clientKeys = new WeakMap<TenantMemberDirectoryClient, number>();
-let nextClientKey = 0;
-function clientKey(client: TenantMemberDirectoryClient) {
-  const known = clientKeys.get(client);
-  if (known !== undefined) return known;
-  const key = ++nextClientKey;
-  clientKeys.set(client, key);
-  return key;
-}
-
 function DirectoryPage({ client, tenant, email, renderMemberActions }: TenantMemberDirectoryProps & { email: string }) {
   const load = useCallback(async (cursor?: string) => {
     const page = await client.listMembers(tenant, email || undefined, cursor);
@@ -63,26 +56,18 @@ function DirectoryScope(props: TenantMemberDirectoryProps) {
       <Button htmlType="submit">查询成员</Button>
       <Button onClick={() => { search.resetFields(); apply(""); }}>重置</Button>
     </Form>
-    <DirectoryPage key={query.revision} {...props} email={query.email} />
+    <DirectoryPage key={JSON.stringify([query.revision, props.refreshKey])} {...props} email={query.email} />
   </>;
 }
 
 /** Tenant-only administration, backed by the host's authenticated ManagementClient. */
 export function TenantMemberDirectory(props: TenantMemberDirectoryProps) {
   const { client, tenant } = props;
-  const state = useSyncExternalStore(
-    useCallback(listener => client.subscribe(listener), [client]),
-    useCallback(() => client.getSnapshot(), [client]),
-    useCallback(() => client.getSnapshot(), [client]),
-  );
-  const session = state.session;
-  const signedIn = !!session && !state.selecting && !state.sessionChanged;
-  const allowed = signedIn && state.capabilities?.tenancy_enabled === true &&
-    tenant !== "0" && /^[A-Za-z0-9_.-]{1,128}$/.test(tenant) && session?.tenant_id === tenant;
+  const { signedIn, key } = useTenantMemberScope(client, tenant);
   return <Card className="embedded-idp-tenant-member-directory" title="租户成员">
     {!signedIn ? <Alert type="info" message="请先完成当前租户的管理登录。" />
-      : !allowed || !session ? <Alert type="warning" message="当前管理会话与目标租户不匹配。" />
+      : !key ? <Alert type="warning" message="当前管理会话与目标租户不匹配。" />
       : <DirectoryScope
-        key={JSON.stringify([clientKey(client), tenant, session.session_id, session.account_id, session.client_id])} {...props} />}
+        key={key} {...props} />}
   </Card>;
 }

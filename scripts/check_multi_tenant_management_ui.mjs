@@ -147,7 +147,7 @@ try {
   await empty(await b.memberView()).waitFor();
   assert.equal(errors.length, 0, 'browser page errors');
   console.log('PASS tenant role grant, authorization, revocation and isolation in Chromium');
-  await checkEmbeddedMemberDirectory(browser, { origin, admins, products, password, member });
+  await checkEmbeddedMemberDirectory(browser, { origin, admins, products, password, member, memberId, roleName, roleId });
 } finally {
   await browser.close();
 }

@@ -348,8 +348,12 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
         host.json("GET", path, Some(token(valid)), None, None, 200);
         host.json("GET", path, Some(token(foreign)), None, None, 401);
     }
+    // The optional browser scenario paused and restored A's membership above.
+    // Re-read the current version instead of submitting the pre-browser one.
+    let current_a = host.json("GET", &account, access_a, None, None, 200);
+    assert_eq!(current_a["membership"]["status"], "active");
     let suspension =
-        json!({"status":"suspended","expected_version":detail_a["membership"]["version"]});
+        json!({"status":"suspended","expected_version":current_a["membership"]["version"]});
     host.json(
         "POST",
         &status,

@@ -1,6 +1,6 @@
 import React, { useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { ManagementClient, TenantMemberDirectory } from "../dist/admin.js";
+import { ManagementClient, TenantMemberDirectory, TenantMemberActions } from "../dist/admin.js";
 import "../dist/admin.css";
 
 const client = new ManagementClient("/api");
@@ -11,6 +11,7 @@ function Example() {
   const [tenant, setTenant] = useState(products[0]);
   const [error, setError] = useState("");
   const [choice, setChoice] = useState();
+  const [refreshKey, setRefreshKey] = useState(0);
   async function run(action) {
     setError("");
     try { await action(); } catch { setError("管理请求未成功，请重试。"); }
@@ -38,10 +39,13 @@ function Example() {
     <select id="demo-target" value={tenant} onChange={event => { setChoice(undefined); setTenant(event.target.value); }}>
       {products.map(id => <option key={id}>{id}</option>)}
     </select>
-    <TenantMemberDirectory client={client} tenant={tenant} renderMemberActions={member =>
+    <TenantMemberDirectory client={client} tenant={tenant} refreshKey={refreshKey} renderMemberActions={member => <>
       <button aria-label={"选择 " + member.email} onClick={() => setChoice({
         tenant, session: session?.session_id, account: member.account_id,
-      })}>选中</button>} />
+      })}>选中</button>
+      <TenantMemberActions client={client} tenant={tenant} member={member} status roles
+        onStatusChanged={() => setRefreshKey(key => key + 1)} />
+    </>} />
     {chosen && <p role="status">宿主选择：{chosen}</p>}
   </main>;
 }

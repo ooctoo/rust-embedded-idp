@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EmbeddedAuth, EmbeddedIdentityClient, EmbeddedDeviceClient, DeviceSelfService, DeviceRegistrationClient, DeviceRegistration, buildDeviceRegistrationProofBytes, DeviceKeyRotation, DeviceKeyRotationClient, buildDeviceKeyRotationProofBytes, DeviceScanClient, DeviceScanLogin, ScanSourceEntry, buildDeviceScanProofBytes } from "@embedded-idp/react";
-import { ManagementClient, PermissionDirectory, TenantMemberDirectory } from "@embedded-idp/react/admin";
+import { ManagementClient, PermissionDirectory, TenantMemberDirectory, TenantMemberActions } from "@embedded-idp/react/admin";
 import { AccountSecurityClient, parseSecurityIntent } from "@embedded-idp/react";
 
 test("account security SDK is exported and accepts both identity client ports", () => {
@@ -107,6 +107,31 @@ test("tenant member directory is an optional host module and fails closed before
     assert.match(html, /租户成员/);
     assert.equal(html.includes("查询成员"), allowed);
     if (!allowed) assert.match(html, /管理登录|管理会话与目标租户不匹配/);
+  }
+});
+
+test("built member actions are opt-in and require a matching session and member", async () => {
+  const admin = await readFile(new URL("./dist/admin.js", import.meta.url), "utf8");
+  const declarations = await readFile(new URL("./dist/admin-types/embedded/admin.d.ts", import.meta.url), "utf8");
+  assert.match(declarations, /TenantMemberActionsProps/);
+  assert.doesNotMatch(admin, /绑定已有用户|management-shell|tenant-catalog-card/);
+  const fixture = { account_id: "member", email: "member@example.test", display_name: null, status: "active",
+    membership: { account_id: "member", tenant_id: "product-a", status: "active", version: 1 } };
+  for (const [sessionTenant, membershipTenant, flags, expected] of [
+    ["product-a", "product-a", {}, 0],
+    ["0", "product-a", { status: true, roles: true }, 0],
+    ["product-b", "product-a", { status: true, roles: true }, 0],
+    ["product-a", "product-b", { status: true, roles: true }, 0],
+    ["product-a", "product-a", { status: true }, 1],
+    ["product-a", "product-a", { roles: true }, 1],
+    ["product-a", "product-a", { status: true, roles: true }, 2],
+  ]) {
+    const state = { selecting: false, capabilities: { tenancy_enabled: true },
+      session: { tenant_id: sessionTenant, account_id: "admin", session_id: "session" } };
+    const client = { getSnapshot: () => state, subscribe: () => () => {} };
+    const member = { ...fixture, membership: { ...fixture.membership, tenant_id: membershipTenant } };
+    const html = renderToStaticMarkup(createElement(TenantMemberActions, { client, tenant: "product-a", member, ...flags }));
+    assert.equal((html.match(/<button/g) ?? []).length, expected);
   }
 });
 

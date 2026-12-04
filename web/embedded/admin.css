@@ -25,3 +25,10 @@
 @media (max-width: 600px) {
   .embedded-idp-tenant-member-directory .ant-card-body { padding: 16px; }
 }
+
+/* Portals belong to the documented management wrappers, not the host page. */
+.embedded-idp-member-editor .ant-drawer-body { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .embedded-idp-tenant-member-actions, .embedded-idp-member-editor .management-filter { flex-wrap: wrap; }
+  .embedded-idp-member-editor .ant-drawer-body { padding: 16px; }
+}

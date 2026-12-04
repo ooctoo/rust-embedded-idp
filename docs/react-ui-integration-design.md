@@ -98,8 +98,8 @@ export function Members({ client, tenant, openAccount }: {
   继续按当前租户与操作者校验；如果打开了宿主详情、缓存或抽屉，宿主在离开会话时也
   要清除这些数据。不要把组件挂到普通产品用户页面或传入平台管理会话。
 - 组件沿用宿主的 React/Ant Design 和主题。管理样式独立，组件不依赖完整管理壳层、
-  ProCard 及其导航；不改变业务登录、自助或设备包入口。邀请、成员状态写入及角色变更
-  组件是后续独立切片，不由只读目录默认开放。
+  ProCard 及其导航；不改变业务登录、自助或设备包入口。成员目录本身始终只读；
+  宿主可在行操作中另行选装下方组件。
 
 使用 [宿主示例源码](../web/embedded/tenant-member-demo/main.jsx) 可验证独立页面组合。
 先 `pnpm --dir web build`，再执行：
@@ -112,3 +112,29 @@ pnpm --dir web exec vite build embedded/tenant-member-demo \
 示例使用已构建的管理组件包，供隔离测试，不代表已部署。浏览器验收时设置
 `IDP_EMBEDDED_MEMBERS_DEMO_DIR` 为该产物绝对路径，并按
 [管理实库验收](multi-tenant-management-acceptance.md) 启用 Playwright，复用双租户真实 API。
+
+
+### 可选成员写操作
+
+同一 `/admin` 入口可按需导入 `TenantMemberActions`，复用完整后台的成员关系和业务角色编辑器。
+默认不展示任何写操作；传 `status` 只提供暂停与恢复，传 `roles` 提供授予与撤销业务角色。
+移除成员、绑定已有账号、管理员任命和全局账号操作仍不通过此组件提供。
+
+```tsx
+import { TenantMemberActions, TenantMemberDirectory, type ManagementClient } from "@embedded-idp/react/admin";
+
+function TenantAdminMembers({ client, tenant }: { client: ManagementClient; tenant: string }) {
+  const [refreshKey, setRefreshKey] = useState(0);
+  return <TenantMemberDirectory client={client} tenant={tenant} refreshKey={refreshKey}
+    renderMemberActions={member =>
+      <TenantMemberActions client={client} tenant={tenant} member={member} status roles
+        onStatusChanged={() => setRefreshKey(key => key + 1)} />} />;
+}
+```
+
+`onStatusChanged` 在同一会话内关闭已确认变更的抽屉后通知宿主；变更 `refreshKey` 会保留
+邮箱筛选并回到首个游标页。组件复用原有二次确认、成员版本校验及未知结果回读，
+提交前再次核对当前会话；换租户、换会话或换成员会卸下旧抽屉，不能继续提交旧草稿。
+已经发出的请求仍由服务端决定，不承诺切换能够撤销它。
+样式沿用宿主 Ant Design；服务端始终复核租户、成员、业务范围及当前授权，
+不要在宿主把界面上的按钮当作权限证明。

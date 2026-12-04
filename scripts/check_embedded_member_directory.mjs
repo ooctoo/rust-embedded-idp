@@ -3,7 +3,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 const mount = "/__idp-embedded-demo/";
-export async function checkEmbeddedMemberDirectory(browser, { origin, admins, products, password, member }) {
+export async function checkEmbeddedMemberDirectory(browser, { origin, admins, products, password, member, memberId, roleName, roleId }) {
   const dist = process.env.IDP_EMBEDDED_MEMBERS_DEMO_DIR;
   if (!dist) return; // The existing console test does not depend on a demo build.
   const root = await realpath(dist);
@@ -22,9 +22,14 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         const body = await readFile(file);
         await route.fulfill({ body, contentType: path.endsWith(".js") ? "text/javascript" : path.endsWith(".css") ? "text/css" : "text/html" });
       });
-      let reads = 0;
+      let reads = 0, writes = 0, bearer;
       page.on("request", req => {
-        if (req.method() === "GET" && new URL(req.url()).pathname === "/api/admin/accounts") {
+        const url = new URL(req.url());
+        if (url.origin === origin && url.pathname.startsWith("/api/admin/")) {
+          bearer = req.headers().authorization ?? bearer;
+          if (/\/members\/.+\/status$|\/access\/(?:subjects\/.+\/role-bindings|role-bindings\/)/.test(url.pathname) && req.method() !== "GET") writes++;
+        }
+        if (req.method() === "GET" && url.pathname === "/api/admin/accounts") {
           assert.equal(req.headers()["x-embedded-idp-tenant-id"], tenant);
           reads++;
         }
@@ -44,6 +49,75 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
       await select.click();
       await page.getByText(/宿主选择：/).waitFor();
+
+      const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+      const statusTrigger = button(page, "管理成员关系 " + member);
+      const rolesTrigger = button(page, "查看成员角色 " + member);
+      const row = page.getByRole("row").filter({ has: select });
+      const statusDialog = page.getByRole("dialog", { name: "成员关系", exact: true });
+      const rolesDialog = page.getByRole("dialog", { name: "成员角色：" + member, exact: true });
+      const decide = async () => {
+        assert.ok(bearer?.startsWith("Bearer "));
+        const response = await page.request.post(origin + "/api/admin/access/check", {
+          headers: { authorization: bearer, "x-embedded-idp-business-id": "runtime" },
+          data: {subject_id: memberId, resource_type: "report", action: "read"},
+        });
+        assert.equal(response.status(), 200);
+        return (await response.json()).decision;
+      };
+      assert.equal(await decide(), "deny");
+      await row.getByText("有效", { exact: true }).waitFor();
+
+      if (i === 0) {
+        for (const [action, text] of [["暂停成员", "暂停"], ["恢复成员", "有效"]]) {
+          await statusTrigger.click();
+          await statusDialog.waitFor();
+          assert.equal(await button(statusDialog, "移除成员").count(), 0);
+          await button(statusDialog, action).click();
+          const confirm = page.getByRole("dialog", { name: "确认" + action, exact: true });
+          await confirm.waitFor();
+          await button(confirm, "确认" + action).click();
+          await statusDialog.getByText(new RegExp("已确认" + action)).waitFor();
+          await confirm.waitFor({ state: "hidden" });
+          await button(statusDialog, "重新加载成员").press("Escape");
+          await statusDialog.waitFor({ state: "hidden" });
+          await row.getByText(text, { exact: true }).waitFor();
+        }
+
+        await rolesTrigger.click();
+        await rolesDialog.waitFor();
+        await button(rolesDialog, "分配业务角色").click();
+        await button(rolesDialog, "选择角色 " + roleName).click();
+        await button(rolesDialog, "预览业务管理员授权").click();
+        const grant = page.getByRole("dialog", { name: "确认业务管理员授权", exact: true });
+        await button(grant, "确认授予业务权限").click();
+        const binding = rolesDialog.getByRole("row").filter({ hasText: roleId });
+        await binding.waitFor();
+        assert.equal(await decide(), "allow");
+        await binding.getByRole("button", { name: /^撤\s*销$/ }).click();
+        const revoke = page.getByRole("dialog", { name: "确认撤销角色分配", exact: true });
+        await button(revoke, "确认撤销").click();
+        await revoke.waitFor({ state: "hidden" });
+        await binding.waitFor({ state: "hidden" });
+        assert.equal(await decide(), "deny");
+        await button(rolesDialog, "重新加载分配").press("Escape");
+        await rolesDialog.waitFor({ state: "hidden" });
+
+        // A host can switch its target while a confirmation is open. Changing
+        // scope must remove the stale editor without sending the draft write.
+        await statusTrigger.click();
+        await button(statusDialog, "暂停成员").click();
+        const stale = page.getByRole("dialog", { name: "确认暂停成员", exact: true });
+        await stale.waitFor();
+        const beforeSwitch = writes;
+        await target.selectOption(other);
+        await stale.waitFor({ state: "hidden" });
+        await page.getByText("当前管理会话与目标租户不匹配。", { exact: true }).waitFor();
+        assert.equal(writes, beforeSwitch);
+        assert.equal(await statusTrigger.count(), 0);
+        await target.selectOption(tenant);
+        await row.getByText("有效", { exact: true }).waitFor();
+      }
 
       const search = page.getByLabel("成员邮箱");
       const searchButton = page.getByRole("button", { name: "查询成员", exact: true });
@@ -93,5 +167,5 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
     } finally { await context.close(); }
   }
   assert.deepEqual(issues, []);
-  console.log("PASS embedded member directory on real tenant API, search and stale-scope isolation");
+  console.log("PASS embedded tenant member search, pause/restore, role grant/revoke and stale-scope isolation");
 }
