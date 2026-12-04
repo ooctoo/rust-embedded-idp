@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
+import { checkEmbeddedMemberDirectory } from "./check_embedded_member_directory.mjs";
 
 let input = '';
 for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
@@ -146,6 +147,7 @@ try {
   await empty(await b.memberView()).waitFor();
   assert.equal(errors.length, 0, 'browser page errors');
   console.log('PASS tenant role grant, authorization, revocation and isolation in Chromium');
+  await checkEmbeddedMemberDirectory(browser, { origin, admins, products, password, member });
 } finally {
   await browser.close();
 }

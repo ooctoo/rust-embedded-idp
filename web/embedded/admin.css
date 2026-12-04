@@ -1,4 +1,4 @@
-.embedded-idp-permission-directory { min-width: 0; }
+.embedded-idp-tenant-member-directory, .embedded-idp-permission-directory { min-width: 0; }
 .embedded-idp-permission-directory .ant-card-body { padding: 24px; }
 .embedded-idp-permission-directory .management-filter { row-gap: 16px; margin-bottom: 24px; }
 .embedded-idp-permission-directory .management-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 20px; }
@@ -13,4 +13,15 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .embedded-idp-workflow-confirm * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+.embedded-idp-tenant-member-directory .management-filter,
+.embedded-idp-tenant-member-directory .management-pagination {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 0 16px;
+}
+.embedded-idp-tenant-member-directory .management-pagination { margin-block: 16px 0; }
+.embedded-idp-tenant-member-directory .management-filter .ant-form-item { margin-inline-end: 0; }
+.embedded-idp-tenant-member-directory td { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .embedded-idp-tenant-member-directory .ant-card-body { padding: 16px; }
 }

@@ -4,7 +4,7 @@ import test from "node:test";
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EmbeddedAuth, EmbeddedIdentityClient, EmbeddedDeviceClient, DeviceSelfService, DeviceRegistrationClient, DeviceRegistration, buildDeviceRegistrationProofBytes, DeviceKeyRotation, DeviceKeyRotationClient, buildDeviceKeyRotationProofBytes, DeviceScanClient, DeviceScanLogin, ScanSourceEntry, buildDeviceScanProofBytes } from "@embedded-idp/react";
-import { ManagementClient, PermissionDirectory } from "@embedded-idp/react/admin";
+import { ManagementClient, PermissionDirectory, TenantMemberDirectory } from "@embedded-idp/react/admin";
 import { AccountSecurityClient, parseSecurityIntent } from "@embedded-idp/react";
 
 test("account security SDK is exported and accepts both identity client ports", () => {
@@ -86,6 +86,28 @@ test("admin subpath exports a mountable permission directory without changing th
   const client = { getSnapshot: () => ({ capabilities: { tenancy_enabled: false } }) };
   const html = renderToStaticMarkup(createElement(PermissionDirectory, { client, tenant: "0" }));
   assert.match(html, /权限目录/);
+});
+
+test("tenant member directory is an optional host module and fails closed before reading", async () => {
+  const identityBundle = await readFile(new URL("./dist/embedded-idp.js", import.meta.url), "utf8");
+  const adminBundle = await readFile(new URL("./dist/admin.js", import.meta.url), "utf8");
+  const declarations = await readFile(new URL("./dist/admin-types/embedded/admin.d.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(identityBundle, /TenantMemberDirectory|tenant-member-directory/);
+  assert.doesNotMatch(adminBundle, /@ant-design\/pro-card|management-shell|tenant-catalog-card/);
+  assert.match(declarations, /TenantMemberDirectoryProps/);
+  for (const [sessionTenant, target, allowed] of [
+    [undefined, "product-a", false], ["0", "product-a", false], ["product-b", "product-a", false],
+    ["product-a", "product-a", true],
+  ]) {
+    const snapshot = { selecting: false, capabilities: { tenancy_enabled: true },
+      session: sessionTenant && { tenant_id: sessionTenant, account_id: "admin", session_id: "session" } };
+    const client = { getSnapshot: () => snapshot, subscribe: () => () => {},
+      listMembers: () => { throw new Error("must not query on the server render"); } };
+    const html = renderToStaticMarkup(createElement(TenantMemberDirectory, { client, tenant: target }));
+    assert.match(html, /租户成员/);
+    assert.equal(html.includes("查询成员"), allowed);
+    if (!allowed) assert.match(html, /管理登录|管理会话与目标租户不匹配/);
+  }
 });
 
 test("two embedded forms have separate labels, language and theme roots", () => {
