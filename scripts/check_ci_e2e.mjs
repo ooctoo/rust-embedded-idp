@@ -103,10 +103,6 @@ try {
   }
   async function review(p) { await button(drawer(p), '核对并保存').click(); await confirmation(p).waitFor(); }
   async function close(p) { await accepting(p, () => button(drawer(p), '关闭配置').click()); await drawer(p).waitFor({ state: 'hidden' }); }
-  async function reread(p) {
-    const response = p.waitForResponse(r => new URL(r.url()).pathname.endsWith('/clients/-/lookup'));
-    await accepting(p, () => button(drawer(p), '重新读取配置').click()); assert.equal((await response).status(), 200); await settle(p);
-  }
   const helpers = { fixture, context, open, signIn, session, request, read, button, dialog, settle, accepting, checked };
   const authorization = createAuthorizationChecks(helpers);
   async function noStoredSecret(page, secret) {
@@ -235,6 +231,21 @@ try {
   });
   await group('E05', async () => {
     const t = await open(await context()), p = t.page, base = t.host.origin + t.host.mount + '/admin/clients';
+    const lookup = new URL(base + '/-/lookup');
+    const exactLookup = url => url.origin === lookup.origin && url.pathname === lookup.pathname &&
+      url.searchParams.size === 1 && url.searchParams.get('client_id') === clientId;
+    async function reread(status, injected = false) {
+      // Bind the assertion to the request started by this click, not a late
+      // response from a previous lookup that happens to have the same URL.
+      const pending = p.waitForRequest(r => r.method() === 'GET' && exactLookup(new URL(r.url())));
+      await accepting(p, () => button(drawer(p), '重新读取配置').click());
+      const response = await (await pending).response();
+      assert.ok(response, 'client lookup did not return a response');
+      assert.equal(response.status(), status);
+      assert.equal(response.headers()['x-idp-ci-injected-lookup'], injected ? String(status) : undefined);
+      assert.equal(await response.finished(), null);
+      await settle(p);
+    }
     await checked('E05.injected_read_errors', async () => {
       for (const status of [403, 500]) {
         const pattern = url => url.pathname.endsWith('/clients/-/lookup') && url.searchParams.get('client_id') === clientId;
@@ -251,48 +262,71 @@ try {
       await locate(p, clientId); await drawer(p).getByLabel('名称', { exact: true }).fill('CI confirmed write');
       let writes = 0;
       const mark = r => { if (r.method() === 'POST' && r.url() === base + '/upsert') writes++; };
-      const pattern = url => url.pathname.endsWith('/clients/-/lookup') && url.searchParams.get('client_id') === clientId;
-      const fail = route => writes ? route.fulfill({ status: 503, json: {} }) : route.continue();
-      p.on('request', mark); await p.route(pattern, fail);
+      let injectFailure = true;
+      const fail = route => writes && injectFailure
+        ? route.fulfill({ status: 503, headers: { 'cache-control': 'no-store' }, json: {} })
+        : route.continue();
+      p.on('request', mark); await p.route(exactLookup, fail);
       try {
         await review(p); await button(confirmation(p), '确认保存').click();
         await drawer(p).getByText('配置已保存，重新读取失败', { exact: true }).waitFor(); assert.equal(writes, 1);
-        await p.unroute(pattern, fail); await reread(p);
+        injectFailure = false; await reread(200);
         assert.equal(await drawer(p).getByLabel('名称', { exact: true }).inputValue(), 'CI confirmed write');
         assert.equal(writes, 1); await close(p);
-      } finally { p.off('request', mark); await p.unroute(pattern, fail); }
+      } finally { p.off('request', mark); await p.unroute(exactLookup, fail); }
     });
     await checked('E05.real_write_lost_response', async () => {
       await locate(p, clientId); await drawer(p).getByLabel('名称', { exact: true }).fill('CI uncertain response');
-      let writes = 0, verified = false, routeFailure = false;
+      let writes = 0, verified = false, routeFailure = false, injectedStatus;
+      const lookupAttempts = [];
       const mark = r => { if (r.method() === 'POST' && r.url() === base + '/upsert') writes++; };
-      p.on('request', mark);
-      try {
-      await p.route(base + '/upsert', async route => {
+      const loseWriteResponse = async route => {
         try {
           const response = await route.fetch(); assert.ok(response.ok());
           assert.equal((await read(t, '/clients/-/lookup?client_id=' + clientId)).client.client_name, 'CI uncertain response'); verified = true;
         } catch { routeFailure = true; }
         await route.abort('failed');
-      });
-      await review(p); await button(confirmation(p), '确认保存').click();
-      await drawer(p).getByText('保存结果未确认，请勿重复提交', { exact: true }).waitFor();
-      assert.equal(routeFailure, false); assert.equal(verified, true); assert.equal(writes, 1); assert.equal(await button(drawer(p), '核对并保存').isDisabled(), true);
-      await p.unroute(base + '/upsert');
-      const pattern = url => url.pathname.endsWith('/clients/-/lookup') && url.searchParams.get('client_id') === clientId;
-      for (const status of [200, 404]) {
-        stage = 'E05.recovery_read_' + status;
-        await p.route(pattern, route => route.fulfill({ status, json: status === 200 ? { client_id: clientId, client: null } : {} }));
-        await accepting(p, () => button(drawer(p), '重新读取配置').click()); await settle(p);
-        await drawer(p).getByText('读取客户端配置失败', { exact: true }).waitFor();
-        assert.equal(await drawer(p).getByText('此 ID 尚未登记', { exact: false }).count(), 0);
-        assert.equal(await button(drawer(p), '核对并保存').count(), 0); assert.equal(writes, 1);
-        await p.unroute(pattern);
+      };
+      const recover = route => {
+        if (route.request().method() !== 'GET') return route.continue();
+        lookupAttempts.push(injectedStatus ?? 'origin');
+        if (injectedStatus === undefined) return route.continue();
+        return route.fulfill({
+          status: injectedStatus,
+          headers: { 'cache-control': 'no-store', 'x-idp-ci-injected-lookup': String(injectedStatus) },
+          json: injectedStatus === 200 ? { client_id: clientId, client: null } : {},
+        });
+      };
+      p.on('request', mark);
+      try {
+        await p.route(base + '/upsert', loseWriteResponse);
+        await review(p); await button(confirmation(p), '确认保存').click();
+        await drawer(p).getByText('保存结果未确认，请勿重复提交', { exact: true }).waitFor();
+        assert.equal(routeFailure, false); assert.equal(verified, true); assert.equal(writes, 1); assert.equal(await button(drawer(p), '核对并保存').isDisabled(), true);
+        await p.unroute(base + '/upsert', loseWriteResponse);
+        // Keep one route installed through the final, real lookup. Each phase
+        // waits for its own response before changing the next response.
+        await p.route(exactLookup, recover);
+        for (const status of [200, 404]) {
+          stage = 'E05.recovery_injected_' + status;
+          injectedStatus = status;
+          await reread(status, true);
+          await drawer(p).getByText('读取客户端配置失败', { exact: true }).waitFor();
+          assert.equal(await drawer(p).getByText('此 ID 尚未登记', { exact: false }).count(), 0);
+          assert.equal(await button(drawer(p), '核对并保存').count(), 0); assert.equal(writes, 1);
+        }
+        stage = 'E05.recovery_origin_readback';
+        injectedStatus = undefined;
+        await reread(200);
+        assert.deepEqual(lookupAttempts, [200, 404, 'origin']);
+        assert.equal(await button(drawer(p), '核对并保存').isDisabled(), false);
+        assert.equal(await drawer(p).getByLabel('名称', { exact: true }).inputValue(), 'CI uncertain response');
+        assert.equal(writes, 1); await close(p);
+      } finally {
+        p.off('request', mark);
+        await p.unroute(base + '/upsert', loseWriteResponse);
+        await p.unroute(exactLookup, recover);
       }
-      await reread(p);
-      assert.equal(await button(drawer(p), '核对并保存').isDisabled(), false);
-      assert.equal(await drawer(p).getByLabel('名称', { exact: true }).inputValue(), 'CI uncertain response'); assert.equal(writes, 1); await close(p);
-      } finally { p.off('request', mark); await p.unroute(base + '/upsert'); }
     });
     await authorization.recoverOriginalScope();
     await authorization.tenantPartialSuccess();
