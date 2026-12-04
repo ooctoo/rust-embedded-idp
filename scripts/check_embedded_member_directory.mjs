@@ -79,7 +79,9 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
           await button(confirm, "确认" + action).click();
           await statusDialog.getByText(new RegExp("已确认" + action)).waitFor();
           await confirm.waitFor({ state: "hidden" });
-          await button(statusDialog, "重新加载成员").press("Escape");
+          // Confirmed writes close a nested modal. Use the drawer's explicit
+          // close control instead of racing its focus restoration with Escape.
+          await button(statusDialog, "Close").click();
           await statusDialog.waitFor({ state: "hidden" });
           await row.getByText(text, { exact: true }).waitFor();
         }
@@ -100,7 +102,7 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         await revoke.waitFor({ state: "hidden" });
         await binding.waitFor({ state: "hidden" });
         assert.equal(await decide(), "deny");
-        await button(rolesDialog, "重新加载分配").press("Escape");
+        await button(rolesDialog, "Close").click();
         await rolesDialog.waitFor({ state: "hidden" });
 
         // A host can switch its target while a confirmation is open. Changing
