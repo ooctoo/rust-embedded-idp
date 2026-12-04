@@ -4,6 +4,7 @@ use embedded_idp_core::access::{
     LoginTenantPolicy, ScanLoginEntryConfig, ScanLoginLimits, ScanLoginMode, TenancyMode,
 };
 use embedded_idp_core::AccessTokenPurpose;
+use embedded_idp_security::{DeviceProofCrypto, JwtSigningAlgorithm};
 use std::env;
 use std::net::SocketAddr;
 
@@ -28,6 +29,8 @@ pub struct EmbeddedIdpAppConfig {
     pub login_policy: LoginTenantPolicy,
     pub management_policy: LoginTenantPolicy,
     pub signing_key_file: String,
+    pub device_proof_crypto: DeviceProofCrypto,
+    pub signing_algorithm: JwtSigningAlgorithm,
     pub allow_device_provisioning: bool,
     /// None keeps scan login absent from the reference host. It is deliberately
     /// not enabled by a generated startup key or a permissive default.
@@ -283,6 +286,20 @@ impl EmbeddedIdpAppConfig {
             tenancy_mode,
             login_policy,
             management_policy,
+            device_proof_crypto: match std::env::var("EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM") {
+                Ok(value) => value
+                    .parse()
+                    .map_err(|_| "invalid EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM")?,
+                Err(std::env::VarError::NotPresent) => DeviceProofCrypto::default(),
+                Err(_) => return Err("invalid EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM".into()),
+            },
+            signing_algorithm: match env::var("EMBEDDED_IDP_APP_SIGNING_ALGORITHM") {
+                Ok(value) => value
+                    .parse()
+                    .map_err(|_| "invalid EMBEDDED_IDP_APP_SIGNING_ALGORITHM")?,
+                Err(env::VarError::NotPresent) => JwtSigningAlgorithm::default(),
+                Err(_) => return Err("invalid EMBEDDED_IDP_APP_SIGNING_ALGORITHM".into()),
+            },
             signing_key_file: env_var(
                 "EMBEDDED_IDP_APP_SIGNING_KEY_FILE",
                 ".local/idp-signing-key.der",

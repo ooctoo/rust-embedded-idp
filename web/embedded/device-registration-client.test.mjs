@@ -77,7 +77,7 @@ function harness({ loseProvision = false, loseComplete = false, scope = "provide
     }
     throw Error(`unexpected ${path}`);
   };
-  const client = () => new DeviceRegistrationClient({ target, signer, admission, store, transport });
+  const client = () => new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission, store, transport });
   return { state, client, store, signer, admission, transport };
 }
 async function digestKey(x) {
@@ -119,7 +119,7 @@ test("save failure during prepare sends no HTTP and discards only the unsent key
   const h = harness(); let discards = 0;
   const signer = { ...h.client().signer, async prepare() { return { handle: "h", public_jwk: { kty: "OKP", crv: "Ed25519", x: b32 }, key_id: await digestKey(b32) }; }, async discard() { discards++; } };
   const store = { ...h.store, async save() { throw Error("disk full"); } };
-  const client = new DeviceRegistrationClient({ target, signer, admission: { async authorize() { throw Error(); } }, store, transport: async () => { throw Error("must not send"); } });
+  const client = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: { async authorize() { throw Error(); } }, store, transport: async () => { throw Error("must not send"); } });
   await assert.rejects(client.prepare("Laptop"), e => e.code === "operation_failed");
   assert.equal(discards, 1);
 });
@@ -152,7 +152,7 @@ test("an issued but unpersisted challenge is not treated as completion; a fresh 
     if (new URL(url).pathname.endsWith("/devices/complete") && rejectOneChallenge) { rejectOneChallenge = false; return json({ error: "challenge absent" }, 400); }
     return h.transport(url, init);
   };
-  const client = new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, transport });
+  const client = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, transport });
   await client.prepare("Laptop"); await client.provision();
   await assert.rejects(client.complete());
   assert.equal(client.getSnapshot().phase, "complete-unknown"); assert.equal(h.state.active, 0);
@@ -162,13 +162,13 @@ test("an issued but unpersisted challenge is not treated as completion; a fresh 
 
 test("scope changes fail closed and target/response validation rejects malformed state", async () => {
   const h = harness(); const first = h.client(); await first.prepare("Laptop"); await first.provision();
-  const changed = new DeviceRegistrationClient({ target, signer: h.signer, admission: { async authorize() { return { credential: "x", registration_scope: "other", expires_at_unix_secs: Math.floor(Date.now() / 1000) + 300 }; } }, store: h.store, transport: h.transport });
+  const changed = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: { async authorize() { return { credential: "x", registration_scope: "other", expires_at_unix_secs: Math.floor(Date.now() / 1000) + 300 }; } }, store: h.store, transport: h.transport });
   await assert.rejects(changed.recover(), e => e.code === "scope_changed");
-  assert.throws(() => new DeviceRegistrationClient({ target: { ...target, baseUrl: "https://u:p@example.test/idp?x" }, signer: h.signer, admission: h.admission, store: h.store }), e => e.code === "invalid_target");
+  assert.throws(() => new DeviceRegistrationClient({ algorithm: "Ed25519", target: { ...target, baseUrl: "https://u:p@example.test/idp?x" }, signer: h.signer, admission: h.admission, store: h.store }), e => e.code === "invalid_target");
   const invalidTransport = async () => json({ tenant_id: "wrong", client_id: "client-a", device_id: target.device_id,
     expected_key_id: b32, created_at_unix_secs: 100, expires_at_unix_secs: 200, completed_at_unix_secs: null,
     status: "pending", version: 1, proof_key_id: null, key_version: null });
-  const malformed = new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, transport: invalidTransport });
+  const malformed = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, transport: invalidTransport });
   await assert.rejects(malformed.recover(), e => e.code === "invalid_response");
 });
 
@@ -187,7 +187,7 @@ test("a 404 lookup retries provision only with the original request and DTO", as
     if (new URL(url).pathname.endsWith("/devices/provision") && provisionCalls++ === 0) return json({ error: "not found" }, 404);
     return h.transport(url, init);
   };
-  const retryClient = new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, transport });
+  const retryClient = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, transport });
   await assert.rejects(retryClient.provision(), e => e.status === 404);
   const original = [...h.store.rows.values()][0];
   await retryClient.retryProvision();
@@ -199,13 +199,13 @@ test("a 404 lookup retries provision only with the original request and DTO", as
 test("write-ahead journal failures stop provision and complete HTTP writes", async () => {
   const h1 = harness(); const baseStore1 = h1.store; let failProvisionJournal = true;
   const store1 = { ...baseStore1, async save(r) { if (r.phase === "provision-unknown" && failProvisionJournal) { failProvisionJournal = false; throw Error("storage unavailable"); } return baseStore1.save(r); } };
-  const c1 = new DeviceRegistrationClient({ target, signer: h1.signer, admission: h1.admission, store: store1, transport: h1.transport });
+  const c1 = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h1.signer, admission: h1.admission, store: store1, transport: h1.transport });
   await c1.prepare("Laptop"); await assert.rejects(c1.provision());
   assert.equal(h1.state.calls.filter(c => c.path === "/devices/provision").length, 0);
 
   const h2 = harness(); const baseStore2 = h2.store; let failCompleteJournal = true;
   const store2 = { ...baseStore2, async save(r) { if (r.phase === "complete-unknown" && failCompleteJournal) { failCompleteJournal = false; throw Error("storage unavailable"); } return baseStore2.save(r); } };
-  const c2 = new DeviceRegistrationClient({ target, signer: h2.signer, admission: h2.admission, store: store2, transport: h2.transport });
+  const c2 = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h2.signer, admission: h2.admission, store: store2, transport: h2.transport });
   await c2.prepare("Laptop"); await c2.provision(); await assert.rejects(c2.complete());
   assert.equal(h2.state.calls.filter(c => c.path === "/devices/complete").length, 0);
 });
@@ -213,14 +213,14 @@ test("write-ahead journal failures stop provision and complete HTTP writes", asy
 test("malformed signer keys are discarded before they can be provisioned", async () => {
   const h = harness(); let discarded = 0;
   const signer = { ...h.signer, async prepare() { const key_id = await digestKey(b32); return { handle: "h", public_jwk: { kty: "OKP", crv: "Ed25519", x: b32, d: "secret" }, key_id }; }, async discard() { discarded++; } };
-  const client = new DeviceRegistrationClient({ target, signer, admission: h.admission, store: h.store, transport: h.transport });
+  const client = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store: h.store, transport: h.transport });
   await assert.rejects(client.prepare("Laptop"), e => e.code === "invalid_key");
   assert.equal(discarded, 1); assert.equal(h.state.calls.length, 0);
 });
 
 test("expired admission and registration/challenge deadlines prevent writes", async () => {
   const h = harness(); const expiredAdmission = { async authorize() { return { credential: "x", registration_scope: "s", expires_at_unix_secs: 1 }; } };
-  const c = new DeviceRegistrationClient({ target, signer: h.signer, admission: expiredAdmission, store: h.store, transport: h.transport });
+  const c = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: expiredAdmission, store: h.store, transport: h.transport });
   await c.prepare("Laptop"); await assert.rejects(c.provision());
   assert.equal(h.state.calls.length, 0);
 
@@ -231,7 +231,7 @@ test("expired admission and registration/challenge deadlines prevent writes", as
     if (path.endsWith("/registration-result")) return json({ ...result(h2.state, h2.state.provisionBody), expires_at_unix_secs: Math.floor(Date.now() / 1000) - 1 });
     return h2.transport(url, init);
   };
-  const c3 = new DeviceRegistrationClient({ target, signer: h2.signer, admission: h2.admission, store: h2.store, transport: stale });
+  const c3 = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h2.signer, admission: h2.admission, store: h2.store, transport: stale });
   await assert.rejects(c3.complete(), e => e.code === "registration_expired");
   assert.equal(h2.state.calls.filter(x => x.path === "/devices/complete").length, 0);
 });
@@ -244,7 +244,7 @@ test("dispose during a result lookup prevents subsequent signing and activation"
     if (new URL(url).pathname.endsWith("/registration-result")) { started(); await wait; return json(result(h.state, h.state.provisionBody)); }
     return h.transport(url, init);
   };
-  const c = new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, transport });
+  const c = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, transport });
   const pending = c.recover(); await began; c.dispose(); release();
   await assert.rejects(pending, e => e.code === "disposed");
   assert.equal(h.state.active, 0);
@@ -256,7 +256,7 @@ test("a changed or revoked device result never activates the candidate", async (
     if (new URL(url).pathname.endsWith("/registration-result")) return json({ ...result(h.state, h.state.provisionBody), status: "revoked" });
     return h.transport(url, init);
   };
-  const recovery = new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, transport: revoked });
+  const recovery = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, transport: revoked });
   await assert.rejects(recovery.recover()); assert.equal(h.state.active, 0);
 });
 
@@ -264,12 +264,12 @@ test("an expired challenge and a noncanonical 64-byte signature are rejected bef
   const h = harness(); const c = h.client(); await c.prepare("Laptop"); await c.provision();
   const expired = async (url, init) => new URL(url).pathname.endsWith("/proof/challenges")
     ? json({ challenge: b32, expires_at_unix_secs: Math.floor(Date.now() / 1000) - 1 }) : h.transport(url, init);
-  const c2 = new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, transport: expired });
+  const c2 = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, transport: expired });
   await assert.rejects(c2.complete(), e => e.code === "challenge_invalid");
   assert.equal(h.state.calls.filter(x => x.path === "/devices/complete").length, 0);
 
   const badSigner = { ...h.signer, async signRegistration() { return "A".repeat(85) + "V"; } };
-  const c3 = new DeviceRegistrationClient({ target, signer: badSigner, admission: h.admission, store: h.store, transport: h.transport });
+  const c3 = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: badSigner, admission: h.admission, store: h.store, transport: h.transport });
   await assert.rejects(c3.complete(), e => e.code === "signature_invalid");
   assert.equal(h.state.calls.filter(x => x.path === "/devices/complete").length, 0);
 });
@@ -281,14 +281,14 @@ test("grant expiry while the write-ahead record is being saved blocks provision"
     if (r.phase === "provision-unknown" && !saved) { saved = true; await new Promise(resolve => setTimeout(resolve, 1100)); }
   } };
   const admission = { async authorize() { return { credential: "x", registration_scope: "provider.grant-a", expires_at_unix_secs: Math.floor(Date.now() / 1000) + 1 }; } };
-  const c = new DeviceRegistrationClient({ target, signer: h.signer, admission, store, transport: h.transport });
+  const c = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission, store, transport: h.transport });
   await c.prepare("Laptop"); await assert.rejects(c.provision(), e => e.code === "admission_expired");
   assert.equal(h.state.calls.filter(x => x.path === "/devices/provision").length, 0);
 });
 
 test("base URL rejects whitespace normalization and ambiguous path escapes", async () => {
   for (const baseUrl of ["/idp/\n/evil", "/idp/%2e%2e/admin", "https://example.test/idp%2f..%2fadmin"]) {
-    assert.throws(() => new DeviceRegistrationClient({ target: { ...target, baseUrl }, signer: {}, admission: {}, store: {} }), e => e.code === "invalid_target");
+    assert.throws(() => new DeviceRegistrationClient({ algorithm: "Ed25519", target: { ...target, baseUrl }, signer: {}, admission: {}, store: {} }), e => e.code === "invalid_target");
   }
 });
 
@@ -297,7 +297,7 @@ test("uncertain journal commit retains a candidate instead of deleting its key",
   const signer = { ...h.signer, async discard() { discarded++; } };
   let attempted = false;
   const store = { ...h.store, async save(r) { attempted = true; await h.store.save(r); throw Error("commit acknowledgment lost"); }, async load(t) { if (attempted) throw Error("storage unavailable"); return h.store.load(t); } };
-  const c = new DeviceRegistrationClient({ target, signer, admission: h.admission, store, transport: h.transport });
+  const c = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store, transport: h.transport });
   await assert.rejects(c.prepare("Laptop"));
   assert.equal(attempted, true); assert.equal(h.store.rows.size, 1);
   assert.equal(discarded, 0); assert.equal(h.state.calls.length, 0);
@@ -307,7 +307,7 @@ test("dispose after signer preparation discards the unsent candidate", async () 
   const h = harness(); let discarded = 0; let begin; const started = new Promise(resolve => { begin = resolve; }); let release;
   const wait = new Promise(resolve => { release = resolve; });
   const signer = { ...h.signer, async prepare(args) { const result = await h.signer.prepare(args); begin(); await wait; return result; }, async discard() { discarded++; } };
-  const c = new DeviceRegistrationClient({ target, signer, admission: h.admission, store: h.store, transport: h.transport });
+  const c = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store: h.store, transport: h.transport });
   const preparing = c.prepare("Laptop"); await started; c.dispose(); release(); await assert.rejects(preparing, e => e.code === "disposed");
   assert.equal(discarded, 1); assert.equal(h.state.calls.length, 0);
 });
@@ -327,7 +327,7 @@ test("challenge TTL may outlive registration but both must be valid before signi
     }
     return h.transport(url, init);
   };
-  const c = new DeviceRegistrationClient({ target, signer, admission: h.admission, store: h.store, transport });
+  const c = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store: h.store, transport });
   delayed = true;
   await assert.rejects(c.complete(), e => e.code === "registration_expired");
   assert.equal(signed, 0, "do not ask host to sign after registration expires during challenge fetch");
@@ -341,7 +341,7 @@ test("activation and final journal failures recover without repeating a remote w
   const h = harness(); let failActivate = true, failSave = true;
   const signer = { ...h.signer, async activate(args) { if (failActivate) { failActivate = false; throw Error("host unavailable"); } return h.signer.activate(args); } };
   const store = { ...h.store, async save(r) { if (r.phase === "active" && failSave) { failSave = false; throw Error("disk full"); } return h.store.save(r); } };
-  const fresh = () => new DeviceRegistrationClient({ target, signer, admission: h.admission, store, transport: h.transport });
+  const fresh = () => new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store, transport: h.transport });
   let c = fresh(); await c.prepare("Laptop"); await c.provision(); await assert.rejects(c.complete());
   assert.equal((await h.store.load(target)).phase, "complete-unknown");
   c.dispose(); c = fresh(); await assert.rejects(c.recover());
@@ -356,13 +356,13 @@ test("journal scope corruption and a later rotation fail closed without activati
     ? json({ ...result(h.state, h.state.provisionBody), version: 3, key_version: 2, proof_key_id: b32 }) : h.transport(url, init);
   let discarded = 0;
   const signer = { ...h.signer, async discard() { discarded++; } };
-  const changed = new DeviceRegistrationClient({ target, signer, admission: h.admission, store: h.store, transport: rotated });
+  const changed = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store: h.store, transport: rotated });
   await assert.rejects(changed.recover(), e => e.code === "registration_changed");
   await assert.rejects(changed.discard(), e => e.code === "cannot_discard");
   assert.equal(h.state.active, 0); assert.equal(discarded, 0);
   const saved = await h.store.load(target); saved.target.entry_id = "wrong-entry";
   const brokenStore = { ...h.store, async load() { return saved; }, async save() { assert.fail("must not overwrite wrong target"); } };
-  const broken = new DeviceRegistrationClient({ target, signer, admission: h.admission, store: brokenStore, transport: rotated });
+  const broken = new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer, admission: h.admission, store: brokenStore, transport: rotated });
   await assert.rejects(broken.load(), e => e.code === "invalid_store");
 });
 
@@ -370,6 +370,30 @@ test("journal scope corruption and a later rotation fail closed without activati
 test("missing host methods fail before exposing an operational registration client", () => {
   const h = harness();
   for (const missing of [{ signer: {} }, { admission: {} }, { store: {} }]) {
-    assert.throws(() => new DeviceRegistrationClient({ target, signer: h.signer, admission: h.admission, store: h.store, ...missing }), e => e.code === "missing_adapter");
+    assert.throws(() => new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: h.signer, admission: h.admission, store: h.store, ...missing }), e => e.code === "missing_adapter");
   }
+});
+
+test("default enrollment accepts Ed25519, and AKP requires explicit ML-DSA-44", async () => {
+  const legacy = harness();
+  const defaultWithLegacySigner = new DeviceRegistrationClient({
+    target, signer: legacy.signer, admission: legacy.admission, store: legacy.store, transport: legacy.transport,
+  });
+  await defaultWithLegacySigner.prepare("Existing device profile");
+  assert.equal(legacy.store.rows.size, 1);
+  assert.equal(legacy.state.calls.length, 0);
+
+  const pq = harness();
+  const pub = encode64(Buffer.alloc(1312, 8)); // format fixture only; Rust live tests cover signatures.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ alg: "ML-DSA-44", kty: "AKP", pub })));
+  const kid = encode64(new Uint8Array(digest));
+  const signer = { ...pq.signer, async prepare() { return { handle: "pq-fixture", public_jwk: { alg: "ML-DSA-44", kty: "AKP", pub }, key_id: kid }; } };
+  const options = { target, signer, admission: pq.admission, store: pq.store, transport: pq.transport };
+  await assert.rejects(new DeviceRegistrationClient(options).prepare("No implicit PQ"), e => e.code === "invalid_key");
+  const client = new DeviceRegistrationClient({ ...options, algorithm: "ML-DSA-44" });
+  await client.prepare("PQC fixture");
+  const [record] = pq.store.rows.values();
+  assert.equal(record.public_jwk.alg, "ML-DSA-44");
+  assert.equal(record.key_id, kid);
+  assert.equal(pq.state.calls.length, 0);
 });

@@ -44,11 +44,12 @@ pub use security::{
     build_device_key_rotation_proof_bytes, build_device_registration_proof_bytes,
     build_request_proof_bytes, decode_device_signature, digest_device_challenge,
     validate_external_path, CanonicalHttpMethod, DeviceChallengeGenerator, DeviceProofPresentation,
-    DeviceProofProfile, DeviceProofPurpose, DevicePublicJwkParser, DevicePublicJwkValidator,
-    DeviceRequestBinding, DeviceSignatureVerifier, RefreshTokenDigester, RefreshTokenGenerator,
-    SecurityContractError, ValidatedDevicePublicJwk, VerifiedDeviceRequest,
-    VerifiedDeviceTransportRequest, CLIENT_SYNC_TRANSPORT_PURPOSE, DEVICE_KEY_ROTATION_PURPOSE,
-    DEVICE_REGISTRATION_PURPOSE, REFRESH_PURPOSE,
+    DeviceProofProfile, DeviceProofPublicKey, DeviceProofPurpose, DeviceProofSignatureAlgorithm,
+    DevicePublicJwkParser, DevicePublicJwkValidator, DeviceRequestBinding, DeviceSignatureVerifier,
+    RefreshTokenDigester, RefreshTokenGenerator, SecurityContractError, ValidatedDevicePublicJwk,
+    ValidatedProofPublicJwk, VerifiedDeviceRequest, VerifiedDeviceTransportRequest,
+    CLIENT_SYNC_TRANSPORT_PURPOSE, DEVICE_KEY_ROTATION_PURPOSE, DEVICE_REGISTRATION_PURPOSE,
+    REFRESH_PURPOSE,
 };
 pub use service::{
     ActivateAccountCommand, ActivateAccountResult, AdminClientRecord, AdminService, AuthService,

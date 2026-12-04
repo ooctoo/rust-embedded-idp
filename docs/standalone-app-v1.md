@@ -8,7 +8,7 @@ operations, and its other security controls.
 ## Prepare a local mode
 
 The reference host has two independent local modes, `disabled` and `enabled`.
-Both use the current `tenant_v6` Access schema and require an offline administrator
+Both use the default `tenant_v6` Access schema and require an offline administrator
 bootstrap before they can serve traffic. `init` copies templates only; it never
 rewrites an existing `.env` or `.env.<mode>` file.
 An existing `tenant_v3`, `tenant_v4` or `tenant_v5` schema must be backed up and
@@ -72,16 +72,68 @@ restore the fixed platform settings to return to platform management. Disabled
 mode has one domain (`0`) and no tenant-management UI. The local profiles share
 the PostgreSQL connection from `.env` but use separate schemas and ports.
 
+## Initialize an administrator-provisioned schema
+
+A database administrator may create the schema under their own role and grant
+`USAGE, CREATE` on that schema to the initialization role. The latter needs
+database connection access and the existing trusted PL/pgSQL language; it does
+not need database-level `CREATE`, database ownership or schema ownership.
+`initialize_access_schema` skips `CREATE SCHEMA` when the schema exists. For an
+absent schema it retains the existing creation path and its database privilege
+requirement. Names beginning with `pg_` are rejected before connecting.
+
+The local `dev_env.sh` loader continues to require
+`embedded_idp_disabled_v2` / `embedded_idp_enabled_v2`. An arbitrary custom name
+uses the direct initialization entry or the embedding host's typed configuration:
+
+```sh
+# Supply EMBEDDED_IDP_APP_PG_URI and TLS settings through trusted private configuration.
+EMBEDDED_IDP_APP_PG_SCHEMA=idp_identity \
+EMBEDDED_IDP_APP_TENANCY_MODE=enabled \
+cargo run --locked -p embedded-idp-storage-postgres \
+  --example bootstrap_local_postgres -- --access-schema
+```
+
+This direct entry reads the process environment; it does not load `.env` files.
+Use the same database, schema and mode for the subsequent direct
+`embedded-idp-app bootstrap-admin` command and online process. Do not use
+`--schema-only` or the legacy migration entry to initialize current Access tables.
+The host examples also prepare business tables and own fixture markers; their
+complete `db-init` commands do not inherit this restricted-role guarantee.
+
+Default initialization creates the `tenant_v6` objects, system domain and
+trusted permission catalog in one transaction, validates the layout before
+commit, and leaves administrator bootstrap incomplete. Existing host objects,
+owners and ACLs are preserved. A conflict or detected layout failure rolls back
+the new objects; no existing object is replaced. Repeated initialization checks
+the existing structure and mode without rewriting data, and needs existing-object
+read permissions but no schema `CREATE`. The checks are the existing layout
+checks, not an exhaustive schema or permission audit.
+
+Objects belong to the effective initialization role. A separate online role needs
+explicit access to the required IdP objects; schema `USAGE` alone is insufficient.
+Avoid blanket grants on all tables in a shared schema. Defaults for new objects
+come from their creating role, and the module does not alter default ACLs or grant
+permissions. Revoking schema `CREATE` does not remove ownership rights over
+objects the same role already owns. Keep the schema owner, schema creators and
+search path trusted, and avoid concurrent administrative DDL during initialization.
+
+If a connection fails during commit or the success acknowledgement is lost, the
+result may already have committed. Restore connectivity and explicitly retry the
+identical database/schema/mode/catalog operation; it will validate committed
+state or initialize after rollback. Do not delete/recreate the schema or assume
+a nonzero exit means rollback. Administrator provisioning, grants and later
+bootstrap/business-table preparation are separate transactions. See the
+[design and recovery boundaries](precreated-schema-initialization-design.md).
+
 ## Signing key
 
-The reference host requires an RSA key of at least 3072 bits in unencrypted
-PKCS#8 DER form. Set `EMBEDDED_IDP_APP_SIGNING_KEY_FILE`; its default is
-`.local/idp-signing-key.der`. On Unix, the file must be owner-only (for example,
-mode `0600`).
-
-`key-init` generates the default local RSA-3072 PKCS#8 DER key once and refuses
-to overwrite an existing file. The key is shared by the local disabled and
-enabled modes unless configuration selects another path.
+The reference host defaults to RS256 with an RSA-3072+ PKCS#8 DER key
+(`.local/idp-signing-key.der` by default). `key-init` creates a key only if
+the target does not exist. To try ML-DSA-44, explicitly set
+`EMBEDDED_IDP_APP_SIGNING_ALGORITHM=ML-DSA-44` and a distinct
+`EMBEDDED_IDP_APP_SIGNING_KEY_FILE` before running `key-init`.
+See [post-quantum signatures](post-quantum-signatures.md).
 
 ## Online startup and readiness
 
@@ -119,7 +171,7 @@ authentication, not an API key or development header:
 Protected management APIs use the same bearer session. Business authentication,
 device, and OIDC routes retain their module roots: `/auth`, `/devices`, and
 `/oidc`. Discovery is at `/.well-known/openid-configuration`; `/oidc/jwks`
-publishes the real public RSA JWK set. The previous development subject-header,
+publishes the configured public key set (RSA by default, AKP with ML-DSA-44 opt-in). The previous development subject-header,
 development-key, plaintext-token, and empty-JWKS conventions are not used by
 this reference runtime.
 
@@ -127,7 +179,7 @@ this reference runtime.
 current tenant, with cursor pagination. The endpoint derives tenant and user
 from the access session; management credentials cannot select another subject.
 
-Device proofs are verified with Ed25519. Device provisioning is denied by
+Device proofs default to Ed25519; ML-DSA-44 requires explicit configuration. Device provisioning is denied by
 default. `EMBEDDED_IDP_APP_ALLOW_DEVICE_PROVISIONING=true` enables the reference
 host admission only; a production host must inject its own admission policy.
 
@@ -172,7 +224,7 @@ The original explicit-token login/refresh/logout and device-proof routes remain 
 
 Access v3 requires an explicit business identifier for permissions, roles and authorization checks. Existing v2 data requires a stopped-service mapping migration; see [the business authorization design](business-domain-authorization-design-v1.md). Schema directory names do not determine the Access version. Do not rerun bootstrap or silently recreate an existing database.
 
-The current tenant_v6 upgrade path, including the scan-login schema and explicit
+The historical tenant_v6 upgrade path, including the scan-login schema and explicit
 recovery closure migration, is documented in the [scan-login upgrade
 procedure](device-scan-login-upgrade.md). Device sessions and recovery windows
 are not shortened by the browser-only private-network HTTP mode.

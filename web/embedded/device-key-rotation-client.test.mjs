@@ -51,7 +51,7 @@ function setup({ loseAfter = false, loseBefore = false, afterCommit } = {}) {
     const devices = { identity, async detail() { return { ...device }; }, async keyMetadata(d, k) { if (!meta.has(k))
             throw Object.assign(Error(), { status: 404 }); return { ...meta.get(k) }; } };
     const signer = { async prepare() { state.prep++; return { current_handle: "oldhandle", handle: "newhandle", public_jwk: next.jwk, key_id: next.id }; }, async signRotation({ challenge, new_key_version }) { const b = buildDeviceKeyRotationProofBytes({ tenant_id: "0", device_id: target.device_id, old_key_id: old.id, new_key_id: next.id, new_key_version, challenge }); return { current_key_signature: sign(null, b, old.priv).toString("base64url"), proposed_key_signature: sign(null, b, next.priv).toString("base64url") }; }, async activate() { state.activated++; }, async discard() { state.discarded++; } };
-    return { state, old, next, metadata: meta, records: rows, device: () => device, setDevice: d => device = d, snap, listeners, store, signer, devices, client: () => new DeviceKeyRotationClient({ devices, target, signer, store }) };
+    return { state, old, next, metadata: meta, records: rows, device: () => device, setDevice: d => device = d, snap, listeners, store, signer, devices, client: () => new DeviceKeyRotationClient({ algorithm: "Ed25519", devices, target, signer, store }) };
 }
 test("builder produces the canonical Core ROTATION-V2 message", () => { const h = setup(), c = "A".repeat(43); assert.equal(new TextDecoder().decode(buildDeviceKeyRotationProofBytes({ tenant_id: "0", device_id: target.device_id, old_key_id: h.old.id, new_key_id: h.next.id, new_key_version: 4, challenge: c })), "EMBEDDED-IDP-DEVICE-KEY-ROTATION-V2\ntenant-id:0\ndevice-id:" + target.device_id + "\nold-key-id:" + h.old.id + "\nnew-key-id:" + h.next.id + "\nnew-key-version:4\nchallenge:" + c + "\n"); });
 test("candidate is journaled; real old and new Ed25519 signatures are verified before activation", async () => { const h = setup(), c = h.client(); await c.prepare(); assert.equal([...h.records.values()][0].phase, "prepared"); await c.rotate(); assert.equal(c.getSnapshot().phase, "active"); assert.equal(h.state.activated, 1); assert.equal(h.state.writes, 1); assert.equal(h.state.prep, 1); assert.equal(JSON.stringify(c.getSnapshot()).includes("newhandle"), false); });
@@ -61,9 +61,9 @@ test("wrong owner, changed binding, later rotation and disabled device cannot ac
     f(); await assert.rejects(b.load()); });
 test("target path must match the identity transport and a failed write-ahead save sends no rotation", async () => {
     const h = setup(), c = h.client();
-    assert.throws(() => new DeviceKeyRotationClient({ devices: c.devices, target: { ...target, baseUrl: "/other" }, signer: c.signer, store: h.store }), e => e.code === "entry_mismatch");
+    assert.throws(() => new DeviceKeyRotationClient({ algorithm: "Ed25519", devices: c.devices, target: { ...target, baseUrl: "/other" }, signer: c.signer, store: h.store }), e => e.code === "entry_mismatch");
     await c.prepare();
-    const bad = { ...h.store, async save() { throw Error("disk"); } }, d = new DeviceKeyRotationClient({ devices: c.devices, target, signer: c.signer, store: bad });
+    const bad = { ...h.store, async save() { throw Error("disk"); } }, d = new DeviceKeyRotationClient({ algorithm: "Ed25519", devices: c.devices, target, signer: c.signer, store: bad });
     await assert.rejects(d.rotate());
     assert.equal(h.state.writes, 0);
     assert.equal(h.state.discarded, 0);
@@ -71,14 +71,14 @@ test("target path must match the identity transport and a failed write-ahead sav
 test("strict target paths reject normalized traversal and allow the root entry", () => {
     const h = setup(), c = h.client();
     for (const baseUrl of ["/idp/../admin", "https://example.test/idp/../admin", "/idp/%2e%2e/admin"])
-        assert.throws(() => new DeviceKeyRotationClient({ devices: h.devices, target: { ...target, baseUrl }, signer: h.signer, store: h.store }), e => e.code === "invalid_target");
+        assert.throws(() => new DeviceKeyRotationClient({ algorithm: "Ed25519", devices: h.devices, target: { ...target, baseUrl }, signer: h.signer, store: h.store }), e => e.code === "invalid_target");
     const rootDevices = { ...h.devices, identity: { ...h.devices.identity, deviceBaseUrl: "/" } };
-    assert.doesNotThrow(() => new DeviceKeyRotationClient({ devices: rootDevices, target: { ...target, baseUrl: "/" }, signer: h.signer, store: h.store }));
+    assert.doesNotThrow(() => new DeviceKeyRotationClient({ algorithm: "Ed25519", devices: rootDevices, target: { ...target, baseUrl: "/" }, signer: h.signer, store: h.store }));
 });
 test("same old and candidate handles are never passed to discard", async () => {
     const h = setup();
     h.signer.prepare = async () => ({ current_handle: "oldhandle", handle: "oldhandle", public_jwk: h.next.jwk, key_id: h.next.id });
-    const c = new DeviceKeyRotationClient({ devices: h.devices, target, signer: h.signer, store: h.store });
+    const c = new DeviceKeyRotationClient({ algorithm: "Ed25519", devices: h.devices, target, signer: h.signer, store: h.store });
     await assert.rejects(c.prepare(), e => e.code === "invalid_key");
     assert.equal(h.state.discarded, 0);
 });

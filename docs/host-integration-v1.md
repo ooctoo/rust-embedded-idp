@@ -1,17 +1,17 @@
 # Host Integration v1
 
-> The 2.0 authorization contract is documented in [business-scoped authorization and business administrators](business-domain-authorization-design-v1.md). The current 3.0.0 integration baseline adds the tenant_v6 device lifecycle and two-way scan-login contracts. Management selects a tenant; same-tenant lists use an optional business filter, while creation, detail and mutation requests carry or derive the exact business. Old requests without the exact business header and old affected cursors must be updated. Existing person-bound authentication and device-proof wire formats remain unchanged.
+> The 2.0 authorization contract is documented in [business-scoped authorization and business administrators](business-domain-authorization-design-v1.md). The 3.0.0 milestone introduced the tenant_v6 device lifecycle and two-way scan-login contracts, which remain the 3.1.0 default. Management selects a tenant; same-tenant lists use an optional business filter, while creation, detail and mutation requests carry or derive the exact business. Old requests without the exact business header and old affected cursors must be updated. Existing person-bound authentication and device-proof wire formats remain unchanged.
 
 > 浏览器 Cookie 接入的新增契约见[浏览器会话设计](browser-session-design.md)。原显式令牌与设备证明接口继续适用；本期不支持跨标签页同时使用不同业务租户。
 
-> 当前参考服务使用 `tenant_v6`。设备身份接口及从 `tenant_v3` 到 `tenant_v4` 的显式迁移见[设备生命周期设计](device-identity-lifecycle-design-v1.md)和[实施计划](device-identity-lifecycle-implementation-plan.md)；扫码登录及 `tenant_v4/v5 → tenant_v6` 升级见[扫码登录设计](device-scan-login-design-v1.md)和[升级手册](device-scan-login-upgrade.md)。下文按历史阶段保留的 `tenant_v3`/`tenant_v4` 描述不代表当前参考服务可连接旧结构。
+> 3.1.0 参考服务默认使用 `tenant_v6`、RS256 与 Ed25519。[显式启用 ML-DSA-44](post-quantum-signatures.md) 时，仅更换 JWT 算法无需升级 schema；更换设备证明算法须新建 `tenant_v7`。设备身份接口及从 `tenant_v3` 到 `tenant_v4` 的显式迁移见[设备生命周期设计](device-identity-lifecycle-design-v1.md)和[实施计划](device-identity-lifecycle-implementation-plan.md)；扫码登录及 `tenant_v4/v5 → tenant_v6` 升级见[扫码登录设计](device-scan-login-design-v1.md)和[升级手册](device-scan-login-upgrade.md)。下文按历史阶段保留的 `tenant_v3`/`tenant_v4` 描述不代表当前参考服务可连接旧结构。
 
 ## Current reference-host composition
 
 The reference host now uses tenant-aware services in both modes. See
 [the runnable composition](../crates/embedded-idp-app/src/bootstrap.rs) and
 [setup/configuration](standalone-app-v1.md). It mounts the dedicated management
-router under `/api`, authenticates with separate RS256 management credentials,
+router under `/api`, authenticates with separate management JWTs (RS256 by default),
 serves `web/dist/management`, and merges tenant registration, device-aware auth,
 self-service devices and OIDC routers at their module-local roots. It publishes
 real public JWKS. Development subject headers and API keys are no longer mounted.
@@ -113,6 +113,41 @@ online transactions and new Access operations use the pool.
 The host reads its own runtime configuration (including database URI, schema,
 TLS, pool, issuer, signing keys and client policy) and injects typed values;
 `EMBEDDED_IDP_APP_*` names belong to the reference app, not the module API.
+An administrator may precreate the target schema and grant the offline
+initialization role schema-local `USAGE, CREATE`. `initialize_access_schema`
+skips `CREATE SCHEMA` for an existing target, so it does not require database-level
+`CREATE` or schema ownership in that case. An absent target still follows the
+existing schema-creation path. Initialization rejects the reserved `pg_` prefix,
+uses an explicit `READ COMMITTED` transaction with the existing migration lock,
+and checks the new layout before commit. DDL, system-domain/catalog seeds and
+their validation commit together; no version or migration change is required.
+
+Preexisting host objects are preserved. Name conflicts are handled by the
+existing relation precheck, PostgreSQL DDL rules and final layout check, including
+automatic constraint-name changes; no object is replaced. Existing schemas still
+use the same partial layout/version/mode checks, without repair or catalog
+rewrites. A repeated call requires the existing-object read permissions but no
+schema `CREATE`. An inaccessible schema or table is an error, never an instruction
+to create or authorize a replacement.
+
+New objects belong to the effective initialization role and use that role's
+default ACLs. The module does not change ownership, grants or default privileges.
+Separate online roles need explicit IdP object access for both direct queries and
+trigger bodies; schema `USAGE` and read-only readiness alone do not prove write
+permissions. Avoid blanket shared-schema grants. Using the object-owner role
+online retains its ownership rights even after revoking schema `CREATE`.
+Schema owners, creators and search-path configuration remain trusted deployment
+boundaries; the advisory lock cannot protect against external administrative DDL.
+
+Confirmed precommit failures roll back this initialization transaction. A lost
+commit acknowledgement leaves the outcome unknown: reconnect and explicitly
+retry the identical target/mode/catalog, allowing the existing lock and
+idempotent checks to resolve it. Do not automatically drop objects or infer
+rollback from `StoreError::Backend`. Earlier provisioning/grants and subsequent
+bootstrap, optional audit preparation or example business-table initialization
+are separate transactions. See the [initialization design](precreated-schema-initialization-design.md)
+for entry-point restrictions and verification scope.
+
 The same database configuration is needed by offline initialization and each
 running process. The offline host first calls `initialize_access_schema`,
 then `CoreAccessBootstrapService::initialize` using that adapter. The host supplies
@@ -604,10 +639,11 @@ supplying a tenant to a byte builder alone.
 
 `access::CoreTenantDeviceProofService` now connects V2 proof verification to
 `tenant_v4` PostgreSQL authority. Construct it with the existing independent
-`PostgresAccessStore`, `TenantDeviceProofConfig`, `Ed25519PublicJwkParser`,
-`RingEd25519Verifier`, `SecureDeviceChallengeGenerator`, clock and ID generator.
+`PostgresAccessStore`, `TenantDeviceProofConfig`, `DeviceProofCrypto::default()`
+(as both parser and verifier), `SecureDeviceChallengeGenerator`, clock and ID generator.
+The default is Ed25519. Pass `DeviceProofCrypto::MlDsa44` explicitly for a PQ-enabled schema.
 The typed configuration fixes the client, allowed purposes, challenge lifetime and
-clock skew. No additional database connection or runtime crypto dependency is introduced.
+clock skew. The device proof service shares the configured storage pool.
 
 `issue_challenge(tenant_id, device_id, purpose)` accepts an explicit business domain
 (`0` only in Disabled). It verifies current tenant/client and device eligibility.
@@ -632,7 +668,8 @@ both share the mode/bootstrap checks and pool. Lock order is state → tenant �
 → device → key → binding → challenge. Every device/key/binding/challenge lookup and
 nonce update includes tenant; the device and key must also agree on their IDs, key
 version and current-key pointer. JWK validation checks the thumbprint against the
-stored key ID before Ed25519 verification. Server time is read after blocking locks.
+stored key ID before signature verification under the configured policy. Server time
+is read after blocking locks.
 Signature failure, inactive authority, expiry or storage failure leaves the nonce
 unconsumed. Conditional consumption and commit permit only one concurrent success.
 
@@ -1401,6 +1438,7 @@ suspension remains a separate, tenant-scoped action.
 | POST `/admin/platform/accounts` | Required tenant_id, email, password; optional display_name |
 | POST `/admin/platform/accounts/:account_id/status` | status (active/disabled) and expected_status |
 | POST `/admin/platform/accounts/:account_id/password` | new_password |
+| POST `/admin/platform/accounts/:account_id/display-name` | Required display_name string |
 
 The header identifies platform scope: omit it or supply exactly one value 0.
 Creation chooses its initial tenant explicitly in the body. Enabled requires a real,
@@ -1410,6 +1448,13 @@ the authorized operator is responsible for verifying the identity. It creates an
 active account and exactly one active membership together, grants no role and issues
 no session/token. Duplicate email returns a conflict and never attaches the existing
 identity to another tenant. Use the audited member-binding operation for that case.
+
+Hosts can also call `AccountSecurityService::set_account_display_name` directly.
+The operation sets the shared `display_name` in both tenancy modes. Names must
+contain a non-whitespace character, fit within 256 UTF-8 bytes, and contain no
+control characters. An unknown account returns 404 and a closed account returns
+409. The write and `account.display_name` audit event commit in one transaction.
+The response returns the account projection and audit ID.
 
 Activation can explicitly activate a pending-verification identity or reactivate a
 disabled one; at least one non-removed membership must remain. Closed identities
@@ -1805,7 +1850,7 @@ Hosts must not inject the context before authentication. A successful login is
 not proof of administrator authority: existing admin services recheck permissions
 and current actor state in each management transaction.
 
-Both session persistence and token validation bind the purpose. RS256 management
+Both session persistence and token validation bind the purpose. Management
 access tokens use `token_use=management_access`; business services accept `access`
 only, even when signing keys are shared. `auth_sessions.purpose` is constrained to
 business/management (default business), and PostgreSQL admin checks require a

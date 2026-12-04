@@ -95,10 +95,9 @@ pub struct AppComposition {
     pub scan_cleanup: Vec<crate::scan_cleanup::ScanCleanupJob>,
     pub security_runtime: Option<crate::security_runtime::SecurityRuntimeJob>,
 }
-fn signing_key(path: &str) -> Result<RsaSigningKeyConfig, String> {
-    let file = std::fs::File::open(path).map_err(|_| {
-        "cannot open signing key; prepare EMBEDDED_IDP_APP_SIGNING_KEY_FILE (RSA PKCS#8 DER)"
-    })?;
+fn signing_key(path: &str, algorithm: JwtSigningAlgorithm) -> Result<JwtSigningKey, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|_| "cannot open signing key; prepare EMBEDDED_IDP_APP_SIGNING_KEY_FILE")?;
     let metadata = file.metadata().map_err(|_| "cannot inspect signing key")?;
     if !metadata.is_file() || metadata.len() > 65536 {
         return Err("invalid signing key file".into());
@@ -117,8 +116,12 @@ fn signing_key(path: &str) -> Result<RsaSigningKeyConfig, String> {
     if bytes.len() > 65536 {
         return Err("signing key file is too large".into());
     }
-    RsaSigningKeyConfig::from_private_key_der(bytes)
-        .map_err(|_| "invalid RSA signing key; require PKCS#8 DER and at least 3072 bits".into())
+    JwtSigningKey::from_bytes(algorithm, bytes).map_err(|_| {
+        format!(
+            "invalid {} signing key; refusing fallback",
+            algorithm.name()
+        )
+    })
 }
 
 pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
@@ -179,7 +182,7 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
     } else {
         None
     };
-    let key = signing_key(&config.signing_key_file)?;
+    let key = signing_key(&config.signing_key_file, config.signing_algorithm)?;
     let jwt_config = |management: bool, browser: bool| ProductionJwtConfig {
         issuer: config.embedded_idp.issuer.clone(),
         audience: if management {
@@ -211,8 +214,12 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
         clock_skew_secs: 0,
     };
     let tokens = |browser: bool| {
-        Rs256JwtService::new(jwt_config(false, browser), key.clone(), vec![])
-            .map_err(|_| "invalid business token configuration".to_string())
+        JwtService::from_signing_key(
+            jwt_config(false, browser),
+            key.clone(),
+            AccessTokenPurpose::Business,
+        )
+        .map_err(|_| "invalid business token configuration".to_string())
     };
     // Preserve legacy token/key validation before any reference client seed.
     let business_metadata = if config.reference_business.is_some()
@@ -222,8 +229,8 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
         let jwks = metadata
             .jwks_document()
             .map_err(|_| "cannot publish public signing key")?;
-        let jwks = json!({"keys": jwks.keys.into_iter().map(|k| json!({"kid":k.key_id,"kty":k.key_type,"alg":k.algorithm,"use":k.public_key_use,"n":k.modulus,"e":k.exponent})).collect::<Vec<_>>()});
-        Some((jwks, metadata.jwks_etag().expect("RS256 metadata has ETag")))
+        let jwks = json!({"keys": jwks.keys.into_iter().map(|k| { let public = k.akp_public_key().map(str::to_owned); let mut j = json!({"kid":k.key_id,"kty":k.key_type,"alg":k.algorithm,"use":k.public_key_use}); if let Some(n) = k.modulus { j["n"] = json!(n); } if let Some(e) = k.exponent { j["e"] = json!(e); } if let Some(p) = public { j["pub"] = json!(p); } j }).collect::<Vec<_>>()});
+        Some((jwks, metadata.jwks_etag().expect("JWT metadata has ETag")))
     } else {
         None
     };
@@ -231,7 +238,12 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
     let adapter = PostgresStorageAdapter::new(config.postgres.clone())
         .map_err(|_| "invalid database configuration")?;
     // Online startup never creates, migrates or repairs identity data.
-    let store = PostgresAccessStore::new(adapter.clone(), mode).map_err(|_| "database is not ready: prepare Access schema and bootstrap an administrator in the selected mode")?;
+    let store = PostgresAccessStore::new_with_device_pqc(
+        adapter.clone(), mode, config.device_proof_crypto == embedded_idp_security::DeviceProofCrypto::MlDsa44,
+    ).map_err(|error| match error {
+        embedded_idp_core::StoreError::Conflict("access.device_pqc_requires_tenant_v7") => "ML-DSA-44 device proofs require tenant_v7; select a new schema and run explicit db-init, or use Ed25519",
+        _ => "database is not ready: prepare Access schema and bootstrap an administrator in the selected mode",
+    })?;
     let self_sessions = Arc::new(CoreSelfSessionService::new(
         mode,
         store.clone(),
@@ -395,8 +407,12 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
                 require_device_proof: config.management.require_device_proof,
             },
             store.clone(),
-            Rs256JwtService::new_management(jwt_config(true, browser), key.clone(), vec![])
-                .map_err(|_| "invalid management token configuration")?,
+            JwtService::from_signing_key(
+                jwt_config(true, browser),
+                key.clone(),
+                AccessTokenPurpose::Management,
+            )
+            .map_err(|_| "invalid management token configuration")?,
             SecureRefreshTokenGenerator,
             Sha256RefreshTokenDigester,
             SystemClock,
@@ -650,8 +666,8 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
                 clock_skew_secs: config.embedded_idp.device.proof_clock_skew_secs,
             },
             store.clone(),
-            Ed25519PublicJwkParser,
-            RingEd25519Verifier,
+            config.device_proof_crypto,
+            config.device_proof_crypto,
             SecureDeviceChallengeGenerator,
             SystemClock,
             UuidV7IdGenerator,
@@ -916,7 +932,7 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
 
 fn oidc_metadata_router(config: &AppConfig, jwks: serde_json::Value, etag: String) -> Router {
     let issuer = config.embedded_idp.issuer.trim_end_matches('/');
-    let discovery = json!({"issuer":config.embedded_idp.issuer,"authorization_endpoint":format!("{issuer}/oidc/authorize"),"token_endpoint":format!("{issuer}/oidc/token"),"jwks_uri":format!("{issuer}/oidc/jwks"),"userinfo_endpoint":format!("{issuer}/oidc/userinfo"),"introspection_endpoint":format!("{issuer}/oidc/introspect"),"revocation_endpoint":format!("{issuer}/oidc/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"],"code_challenge_methods_supported":["S256"],"scopes_supported":["openid","profile","email"],"token_endpoint_auth_methods_supported":["none","client_secret_basic","client_secret_post"]});
+    let discovery = json!({"issuer":config.embedded_idp.issuer,"authorization_endpoint":format!("{issuer}/oidc/authorize"),"token_endpoint":format!("{issuer}/oidc/token"),"jwks_uri":format!("{issuer}/oidc/jwks"),"userinfo_endpoint":format!("{issuer}/oidc/userinfo"),"introspection_endpoint":format!("{issuer}/oidc/introspect"),"revocation_endpoint":format!("{issuer}/oidc/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":[config.signing_algorithm.name()],"code_challenge_methods_supported":["S256"],"scopes_supported":["openid","profile","email"],"token_endpoint_auth_methods_supported":["none","client_secret_basic","client_secret_post"]});
     Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -948,7 +964,7 @@ fn ordinary_business_routes(
     entry: &crate::composition_config::EntryConfig,
     store: &PostgresAccessStore,
     catalog: &PermissionCatalog,
-    key: &RsaSigningKeyConfig,
+    key: &JwtSigningKey,
     admission_providers: &std::collections::BTreeMap<
         String,
         Arc<crate::device_admission::FileAdmission>,
@@ -981,7 +997,7 @@ fn ordinary_business_routes(
         .and_then(|http| http.client_config().session_ttl_secs);
     let auth_for = |browser: bool, require_device_proof: bool| {
         let ttl = if browser { browser_ttl } else { None };
-        let tokens = Rs256JwtService::new(
+        let tokens = JwtService::from_signing_key(
             ProductionJwtConfig {
                 issuer: config.embedded_idp.issuer.clone(),
                 audience: BUSINESS_AUDIENCE.into(),
@@ -997,7 +1013,7 @@ fn ordinary_business_routes(
                 clock_skew_secs: 0,
             },
             key.clone(),
-            vec![],
+            AccessTokenPurpose::Business,
         )
         .map_err(|_| "invalid business token configuration")?;
         let auth = CoreTenantAuthenticationService::new(
@@ -1069,8 +1085,8 @@ fn ordinary_business_routes(
                 clock_skew_secs: config.embedded_idp.device.proof_clock_skew_secs,
             },
             store.clone(),
-            Ed25519PublicJwkParser,
-            RingEd25519Verifier,
+            config.device_proof_crypto,
+            config.device_proof_crypto,
             SecureDeviceChallengeGenerator,
             SystemClock,
             UuidV7IdGenerator,

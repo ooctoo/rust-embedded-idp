@@ -11,14 +11,14 @@ export { DeviceRegistrationClient, RegistrationError, buildDeviceRegistrationPro
   type DeviceRegistrationTarget, type DeviceRegistrationPhase, type DeviceRegistrationPublicJwk,
   type DeviceRegistrationRecord, type DeviceRegistrationContext, type DeviceRegistrationSigner,
   type DeviceRegistrationAdmission, type DeviceRegistrationStore, type DeviceRegistrationSnapshot,
-  type DeviceRegistrationClientOptions } from "./device-registration-client";
+  type DeviceRegistrationClientOptions, type MlDsa44DeviceRegistrationOptions, type MlDsa44DevicePublicJwk, type DeviceProofAlgorithm } from "./device-registration-client";
 export { DeviceRegistration, type DeviceRegistrationProps } from "./device-registration";
 
 export { DeviceKeyRotationClient, DeviceKeyRotationError, buildDeviceKeyRotationProofBytes,
   type DeviceKeyRotationTarget, type DeviceKeyRotationOwner, type DeviceKeyRotationPublicJwk,
   type DeviceKeyRotationRecord, type DeviceKeyRotationContext, type DeviceKeyRotationSigner,
   type DeviceKeyRotationStore, type DeviceKeyRotationPhase, type DeviceKeyRotationSnapshot,
-  type DeviceKeyRotationClientOptions } from "./device-key-rotation-client";
+  type DeviceKeyRotationClientOptions, type MlDsa44DeviceKeyRotationOptions } from "./device-key-rotation-client";
 export { DeviceKeyRotation, type DeviceKeyRotationProps } from "./device-key-rotation";
 
 export { DeviceScanClient, DeviceScanError, type DeviceScanRecord, type DeviceScanPhase,

@@ -30,11 +30,12 @@ cargo test --workspace
 ## Local reference runtime
 
 The reference host supports `disabled` and `enabled` modes. Each mode has its
-own schema and configuration file, but both use the current `tenant_v6` Access
-layout and must be prepared offline before startup. Existing schemas require
-the explicit [device lifecycle upgrade procedure](device-identity-lifecycle-upgrade.md)
-and [scan-login upgrade procedure](device-scan-login-upgrade.md); startup never
-migrates them.
+own schema and configuration file. Both default to `tenant_v6` and must be
+prepared offline before startup. An existing `tenant_v6` needs no migration
+for 3.1.0. Older layouts require the applicable explicit
+[device lifecycle upgrade](device-identity-lifecycle-upgrade.md) and
+[scan-login upgrade](device-scan-login-upgrade.md); startup never migrates them.
+Opt-in device ML-DSA-44 requires a fresh `tenant_v7` schema.
 
 ```bash
 ./scripts/dev_env.sh disabled init
@@ -56,10 +57,11 @@ requires a pipe or private password file on standard input and rejects a bare
 terminal. Neither command starts the service. Online startup does not apply
 migrations, bootstrap users, repair data, or otherwise mutate Access state.
 
-The reference runtime requires an owner-only RSA key of at least 3072 bits in
-PKCS#8 DER format. `EMBEDDED_IDP_APP_SIGNING_KEY_FILE` defaults to
+By default the reference runtime requires an owner-only RSA key of at least
+3072 bits in PKCS#8 DER format. `EMBEDDED_IDP_APP_SIGNING_KEY_FILE` defaults to
 `.local/idp-signing-key.der`; `key-init` creates it once and refuses to
-overwrite it.
+overwrite it. For an explicit ML-DSA-44 selector and separate 32-byte seed,
+see [the opt-in guide](post-quantum-signatures.md).
 
 The runtime serves the React management UI at
 `EMBEDDED_IDP_APP_ADMIN_UI_BASE_PATH` (default `/`) and assets under
@@ -67,8 +69,8 @@ The runtime serves the React management UI at
 JWT bearer authentication, including login, capability discovery, refresh,
 logout, and enabled-mode tenant selection. Business routes remain rooted at
 `/auth`, `/devices`, and `/oidc`. Discovery is
-`/.well-known/openid-configuration`; `/oidc/jwks` exposes the actual RSA public
-keys.
+`/.well-known/openid-configuration`; `/oidc/jwks` exposes the configured public
+keys (RSA by default or AKP for ML-DSA-44).
 
 `GET /healthz` is a liveness endpoint. `GET /readyz` runs a read-only database
 check of schema layout, mode, bootstrap state, trusted permission catalog, and
@@ -90,7 +92,8 @@ Business login configuration is explicit:
   `EMBEDDED_IDP_APP_MANAGEMENT_LOGIN_POLICY` and
   `EMBEDDED_IDP_APP_MANAGEMENT_TENANT_ID`.
 
-Device proof verification uses Ed25519. Provisioning is denied unless the
+Device proof verification defaults to Ed25519. An ML-DSA-44 opt-in requires
+a new schema and matching enrollment. Provisioning is denied unless the
 reference-only `EMBEDDED_IDP_APP_ALLOW_DEVICE_PROVISIONING=true` is set; a
 production host must supply its own admission policy.
 
@@ -151,4 +154,59 @@ production controls.
 
 ## Business authorization upgrade
 
-Access v3 requires an explicit business identifier for permissions, roles and authorization checks. Existing v2 data requires a stopped-service mapping migration; see [the business authorization design](business-domain-authorization-design-v1.md). Schema directory names do not determine the Access version. Do not rerun bootstrap or silently recreate an existing database. The current reference runtime is tenant_v6; follow the [scan-login upgrade procedure](device-scan-login-upgrade.md) after the earlier business and device lifecycle migrations.
+Access v3 requires an explicit business identifier for permissions, roles and authorization checks. Existing v2 data requires a stopped-service mapping migration; see [the business authorization design](business-domain-authorization-design-v1.md). Schema directory names do not determine the Access version. Do not rerun bootstrap or silently recreate an existing database. The default reference runtime uses `tenant_v6`; follow the [scan-login upgrade procedure](device-scan-login-upgrade.md) after the earlier business and device lifecycle migrations.
+
+## Host-configured access token lifetime
+
+The embedding host supplies the access lifetime when constructing its services.
+Use one trusted value for `AuthConfig.access_token_ttl_secs` and
+`ProductionJwtConfig.access_token_ttl_secs`. The Core value bounds every current
+tenant-aware login, tenant selection, OIDC code exchange, pending scan issuance,
+and refresh. The JWT issuer also enforces its configured lifetime, so a smaller
+issuer value produces a shorter token. Configure both from the same host setting
+when the requested lifetime should apply in full.
+
+The reference application's default is 900 seconds. Its existing environment
+setting is `EMBEDDED_IDP_APP_ACCESS_TOKEN_TTL_SECS`, and its composition-file
+setting is `runtime.auth.access_token_ttl_secs`. The independent tenant-host
+example uses `TENANT_HOST_ACCESS_TOKEN_TTL_SECS`. Each host owns configuration
+loading. The module accepts typed configuration at construction.
+
+Configuration requires `0 < access TTL < refresh TTL <= session TTL`. The JWT issuer also
+requires `clock_skew_secs < access_token_ttl_secs`. Existing JWTs retain their
+signed expiration when a host is reconstructed with a new configuration. Existing
+sessions retain their stored absolute deadline. At refresh, the next refresh
+expiry is the earlier of `now + refresh TTL` and that deadline, and access expiry
+is bounded by both `now + access TTL` and the next refresh expiry. A session with
+120 seconds left can therefore refresh under a 900-second access policy, receiving
+an access token that expires at the session deadline. Access and refresh may
+expire together in this final interval.
+
+Custom signing adapters should implement all three bounded methods on the
+existing issuer traits, and wrapper adapters should forward them.
+
+- `TokenIssuer::issue_session_tokens_with_access_expiry`
+- `AccessTokenIssuer::issue_access_token_with_expiry`
+- `ScopedAccessTokenIssuer::issue_scoped_access_token_with_expiry`
+
+The deadline is supplied by trusted Core state. An adapter signs an expiry at or
+before it and reports the actual signed expiry. Delegated scope and identity must
+be preserved. The default trait implementations call the existing methods and
+reject overlong output. They preserve source compatibility, while shortening at
+the end of a session requires the adapter to implement the bounded methods.
+`Rs256JwtService` implements all three. Its returned expiry and JWT `exp` are the
+same whole-second timestamp. Core verifies the reported and validated expiry at
+second precision and rejects output exceeding its deadline.
+
+The Web clients derive a fixed refresh time when accepting each token, using at
+most 30 seconds or half its remaining lifetime as the advance interval. When an
+access token reaches the session deadline, clients use it until expiration.
+Cookie lifetime rounds a positive fractional second upward while server-side
+session and refresh deadlines remain authoritative. Expired responses are handled
+as expired sessions. Network transit can still consume the final available time.
+
+Very short lifetimes also constrain scan delivery. The existing recovery window
+ends at least one second before access expiry, and issuance fails if no recovery
+window remains. Hosts should select a lifetime that permits their actual delivery
+and acknowledgement flow. Restricted development-browser mode continues to use
+its dedicated bounded login lifetime and rejects restore and refresh.

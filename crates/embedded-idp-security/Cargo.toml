@@ -10,9 +10,14 @@ description = "Production cryptography adapters for rust-embedded-idp"
 [dependencies]
 governor = { version = "=0.10.4", default-features = false, features = ["std"] }
 base64ct = { version = "1", features = ["alloc"] }
-embedded-idp-core = { version = "3.0.0", path = "../embedded-idp-core" }
+embedded-idp-core = { version = "3.1.0", path = "../embedded-idp-core" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+ml-dsa = { version = "=0.1.2", features = ["zeroize"] }
+zeroize = "1.8"
+
+[dev-dependencies]
+tempfile = "3"

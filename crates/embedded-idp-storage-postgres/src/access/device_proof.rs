@@ -5,6 +5,29 @@ use embedded_idp_core::{
 };
 use uuid::Uuid;
 
+// Used only to classify an already validated JWK for persistence. The crypto
+// adapter revalidates every key and enforces the host policy before using it.
+fn proof_key_algorithm(jwk: &str) -> Result<&'static str, StoreError> {
+    let jwk: serde_json::Value = serde_json::from_str(jwk).map_err(|_| invalid())?;
+    match (
+        jwk["kty"].as_str(),
+        jwk["alg"].as_str(),
+        jwk["crv"].as_str(),
+    ) {
+        (Some("OKP"), None, Some("Ed25519")) => Ok("ed25519"),
+        (Some("AKP"), Some("ML-DSA-44"), None) => Ok("ml-dsa-44"),
+        _ => Err(invalid()),
+    }
+}
+
+fn checked_public_jwk(row: &tokio_postgres::Row) -> Result<String, StoreError> {
+    let jwk: String = row.get("public_jwk");
+    if proof_key_algorithm(&jwk)? != row.get::<_, &str>("algorithm") {
+        return Err(invalid());
+    }
+    Ok(jwk)
+}
+
 impl TenantDeviceProofTransaction for PostgresTenantAuthTransaction<'_> {
     fn key_metadata(
         &mut self,
@@ -68,9 +91,9 @@ impl TenantDeviceProofTransaction for PostgresTenantAuthTransaction<'_> {
         let Ok(device) = Uuid::parse_str(device) else {
             return Ok(None);
         };
-        self.tx.query_opt(&format!("select tenant_id,device_id,key_id,public_jwk,version,status from {}.device_proof_keys where tenant_id=$1 and device_id=$2 and key_id=$3 for update",self.schema), &[&tenant,&device,&key])
+        self.tx.query_opt(&format!("select tenant_id,device_id,key_id,public_jwk,algorithm,version,status from {}.device_proof_keys where tenant_id=$1 and device_id=$2 and key_id=$3 for update",self.schema), &[&tenant,&device,&key])
             .map_err(access_db_error)?.map(|r| Ok(TenantProofKey {
-                tenant_id:r.get("tenant_id"),device_id:r.get::<_,Uuid>("device_id").to_string(),key_id:r.get("key_id"),public_jwk:r.get("public_jwk"),
+                tenant_id:r.get("tenant_id"),device_id:r.get::<_,Uuid>("device_id").to_string(),key_id:r.get("key_id"),public_jwk:checked_public_jwk(&r)?,
                 version:u64::try_from(r.get::<_,i64>("version")).map_err(|_|invalid())?,
                 status:match r.get::<_,&str>("status") {"active"=>DeviceProofKeyStatus::Active,"retired"=>DeviceProofKeyStatus::Retired,_=>return Err(invalid())},
             })).transpose()
@@ -211,7 +234,7 @@ impl TenantDeviceLifecycleTransaction for PostgresTenantAuthTransaction<'_> {
         if let Some(old) = old {
             if self.tx.execute(&format!("update {}.device_proof_keys set status='retired',retired_at_epoch=$4 where tenant_id=$1 and device_id=$2 and key_id=$3 and status='active'",self.schema),&[&key.tenant_id,&device,&old,&now]).map_err(access_db_error)?!=1 {return Err(StoreError::Conflict("device.key"))}
         }
-        self.tx.execute(&format!("insert into {}.device_proof_keys(tenant_id,device_id,key_id,algorithm,public_jwk,version,status,registered_at_epoch) values($1,$2,$3,'ed25519',$4,$5,'active',$6)",self.schema),&[&key.tenant_id,&device,&key.key_id,&key.public_jwk,&version,&now]).map_err(access_db_error)?;
+        self.tx.execute(&format!("insert into {}.device_proof_keys(tenant_id,device_id,key_id,algorithm,public_jwk,version,status,registered_at_epoch) values($1,$2,$3,$7,$4,$5,'active',$6)",self.schema),&[&key.tenant_id,&device,&key.key_id,&key.public_jwk,&version,&now,&proof_key_algorithm(&key.public_jwk)?]).map_err(access_db_error)?;
         let status = if old.is_some() { "active" } else { "pending" };
         if self.tx.execute(&format!("update {}.devices set proof_key_id=$3,status='active',last_seen_at_epoch=$4,version=version+1 where tenant_id=$1 and id=$2 and proof_key_id is not distinct from $5 and status=$6",self.schema),&[&key.tenant_id,&device,&key.key_id,&now,&old,&status]).map_err(access_db_error)?!=1 {return Err(StoreError::Conflict("device.state"))}
         Ok(())
@@ -281,7 +304,7 @@ impl PostgresTenantAuthTransaction<'_> {
         // held by this authentication transaction. Key rotation keeps a current key.
         self.tx.query_opt(&format!(
             "select d.tenant_id,d.id,d.client_id,d.proof_key_id,d.status as device_status,d.version as device_version,
-                    k.key_id,k.public_jwk,k.version,k.status as key_status,
+                    k.key_id,k.public_jwk,k.algorithm,k.version,k.status as key_status,
                     b.account_id,b.status as binding_status
              from {s}.devices d
              join {s}.device_proof_keys k on k.tenant_id=d.tenant_id and k.device_id=d.id and k.key_id=d.proof_key_id
@@ -299,7 +322,7 @@ impl PostgresTenantAuthTransaction<'_> {
                         key_version:Some(u64::try_from(r.get::<_,i64>("version")).map_err(|_|invalid())?),
                     },
                     key: TenantProofKey {
-                        tenant_id:tenant.clone(), device_id:device.clone(), key_id:r.get("key_id"), public_jwk:r.get("public_jwk"),
+                        tenant_id:tenant.clone(), device_id:device.clone(), key_id:r.get("key_id"), public_jwk:checked_public_jwk(&r)?,
                         version:u64::try_from(r.get::<_,i64>("version")).map_err(|_|invalid())?,
                         status:match r.get::<_,&str>("key_status") {"active"=>DeviceProofKeyStatus::Active,"retired"=>DeviceProofKeyStatus::Retired,_=>return Err(invalid())},
                     },

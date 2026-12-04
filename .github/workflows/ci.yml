@@ -49,6 +49,20 @@ jobs:
       - run: cargo test -p embedded-idp-core -p embedded-idp-axum -p embedded-idp-app --features embedded-idp-app/development-private-network-http --locked
       - run: cargo test -p embedded-idp-axum --release --features development-private-network-http http_transport::tests --locked
 
+  native-pqc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: node --test docs/examples/device-scan-login/native-client-execution.test.mjs
+        env:
+          IDP_REQUIRE_ML_DSA: '1'
+
   integration:
     needs: check
     runs-on: ubuntu-24.04

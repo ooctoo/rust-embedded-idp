@@ -30,7 +30,9 @@ use uuid::Uuid;
 use crate::{PgError, PgExecutor, PostgresStorageAdapter};
 
 pub const ACCESS_SCHEMA_VERSION: &str = "tenant_v6";
+pub const ACCESS_PQC_SCHEMA_VERSION: &str = "tenant_v7";
 const DDL: &str = include_str!("sql/tenant_v6.sql");
+const PQC_DDL: &str = include_str!("sql/tenant_v7.sql");
 const ACCESS_TABLES: &[&str] = &[
     "access_state",
     "access_tenants",
@@ -211,7 +213,9 @@ fn schema_facts(
 ) -> Result<AccessSchemaFacts, StoreError> {
     let row = client.query_opt(&format!("select module_version, tenancy_mode, bootstrap_completed_at_epoch is not null as bootstrapped from {schema}.access_state where singleton"), &[]).map_err(access_db_error)?.ok_or_else(invalid)?;
     let version: String = row.get("module_version");
-    if version != ACCESS_SCHEMA_VERSION || row.get::<_, String>("tenancy_mode") != mode_name(mode) {
+    if ![ACCESS_SCHEMA_VERSION, ACCESS_PQC_SCHEMA_VERSION].contains(&version.as_str())
+        || row.get::<_, String>("tenancy_mode") != mode_name(mode)
+    {
         return Err(StoreError::Conflict("access.schema_mode_or_version"));
     }
     Ok(AccessSchemaFacts {
@@ -222,21 +226,67 @@ fn schema_facts(
 }
 
 impl PostgresStorageAdapter {
-    /// Explicit initialization in a schema without conflicting IdP objects.
-    /// Never migrates, resets or rewrites existing objects or permissions.
+    /// Explicit initialization beside non-conflicting host objects. An existing
+    /// schema only requires schema-local creation privileges, not database CREATE
+    /// or schema ownership. An absent schema is created with the caller's rights.
+    /// Never migrates, resets or rewrites existing objects or permissions. A lost
+    /// commit acknowledgement requires checking/retrying the identical target.
     pub fn initialize_access_schema(
         &self,
         mode: TenancyMode,
         catalog: &PermissionCatalog,
     ) -> Result<AccessSchemaFacts, StoreError> {
-        let mut client = self.connect_for_setup()?;
-        let mut tx = client.transaction().map_err(access_db_error)?;
+        self.initialize_access(mode, catalog, false)
+    }
+
+    /// Prepares a new schema supporting ML-DSA device keys. Refuses an
+    /// existing v6 schema without altering it.
+    pub fn initialize_access_schema_with_device_pqc(
+        &self,
+        mode: TenancyMode,
+        catalog: &PermissionCatalog,
+    ) -> Result<AccessSchemaFacts, StoreError> {
+        self.initialize_access(mode, catalog, true)
+    }
+
+    fn initialize_access(
+        &self,
+        mode: TenancyMode,
+        catalog: &PermissionCatalog,
+        device_pqc: bool,
+    ) -> Result<AccessSchemaFacts, StoreError> {
+        let (version, ddl) = if device_pqc {
+            (ACCESS_PQC_SCHEMA_VERSION, PQC_DDL)
+        } else {
+            (ACCESS_SCHEMA_VERSION, DDL)
+        };
         let schema = self.schema_name();
+        // Skipping CREATE SCHEMA must not bypass its reserved-name protection.
+        if schema.starts_with("pg_") {
+            return Err(StoreError::Backend(
+                "reserved postgres schema cannot be initialized".into(),
+            ));
+        }
+        let mut client = self.connect_for_setup()?;
+        // A waiter must observe the initializer that committed while it waited
+        // on the advisory lock, regardless of the connection's default isolation.
+        let mut tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+            .start()
+            .map_err(access_db_error)?;
         tx.query_one(
             "select pg_advisory_xact_lock(hashtext($1))",
             &[&format!("{schema}:embedded-idp-migration")],
         )
         .map_err(access_db_error)?;
+        let schema_exists: bool = tx
+            .query_one(
+                "select exists(select 1 from pg_catalog.pg_namespace where nspname=$1)",
+                &[&schema],
+            )
+            .map_err(access_db_error)?
+            .get(0);
         let state = format!("{schema}.access_state");
         let exists: bool = tx
             .query_one("select to_regclass($1) is not null", &[&state])
@@ -245,6 +295,9 @@ impl PostgresStorageAdapter {
         if exists {
             validate_layout(&mut tx, schema)?;
             let facts = schema_facts(&mut tx, schema, mode)?;
+            if device_pqc && facts.version != version {
+                return Err(StoreError::Conflict("access.device_pqc_requires_tenant_v7"));
+            }
             tx.commit().map_err(access_db_error)?;
             return Ok(facts);
         }
@@ -256,11 +309,13 @@ impl PostgresStorageAdapter {
             return Err(StoreError::Conflict("access.schema_object_conflict"));
         }
         // schema is validated by PgStorageConfig; no business input enters SQL text.
-        tx.batch_execute(&format!("create schema if not exists {schema}"))
+        if !schema_exists {
+            tx.batch_execute(&format!("create schema if not exists {schema}"))
+                .map_err(access_db_error)?;
+        }
+        tx.batch_execute(&ddl.replace("__SCHEMA__", schema))
             .map_err(access_db_error)?;
-        tx.batch_execute(&DDL.replace("__SCHEMA__", schema))
-            .map_err(access_db_error)?;
-        tx.execute(&format!("insert into {schema}.access_state(singleton,tenancy_mode,module_version) values(true,$1,$2)"), &[&mode_name(mode), &ACCESS_SCHEMA_VERSION]).map_err(access_db_error)?;
+        tx.execute(&format!("insert into {schema}.access_state(singleton,tenancy_mode,module_version) values(true,$1,$2)"), &[&mode_name(mode), &version]).map_err(access_db_error)?;
         tx.execute(&format!("insert into {schema}.access_tenants(id,kind,name,status,allow_registration,created_at_epoch) values('0','system','System','active',$1,extract(epoch from clock_timestamp())::bigint)"), &[&(mode == TenancyMode::Disabled)]).map_err(access_db_error)?;
         for definition in catalog.definitions() {
             if mode == TenancyMode::Enabled && definition.category == PermissionCategory::Business {
@@ -268,6 +323,9 @@ impl PostgresStorageAdapter {
             }
             tx.execute(&format!("insert into {schema}.access_permissions(tenant_id,business_id,resource_type,action,category,description,enabled,archived,version) values('0',$1,$2,$3,$4,$5,$6,$7,$8)"), &[&definition.key.business_id, &definition.key.resource_type, &definition.key.action, &category_name(definition.category), &definition.description, &definition.enabled, &definition.archived, &(definition.version as i64)]).map_err(access_db_error)?;
         }
+        // PostgreSQL may silently choose alternate constraint/index names in a
+        // shared schema. Do not commit a layout that the next inspection rejects.
+        validate_layout(&mut tx, schema)?;
         let facts = schema_facts(&mut tx, schema, mode)?;
         tx.commit().map_err(access_db_error)?;
         Ok(facts)
@@ -292,7 +350,20 @@ pub struct PostgresAccessStore {
 }
 impl PostgresAccessStore {
     pub fn new(adapter: PostgresStorageAdapter, mode: TenancyMode) -> Result<Self, StoreError> {
-        if !adapter.inspect_access_schema(mode)?.bootstrap_completed {
+        Self::new_with_device_pqc(adapter, mode, false)
+    }
+
+    /// Also verifies the schema can store ML-DSA device keys when requested.
+    pub fn new_with_device_pqc(
+        adapter: PostgresStorageAdapter,
+        mode: TenancyMode,
+        device_pqc: bool,
+    ) -> Result<Self, StoreError> {
+        let facts = adapter.inspect_access_schema(mode)?;
+        if device_pqc && facts.version != ACCESS_PQC_SCHEMA_VERSION {
+            return Err(StoreError::Conflict("access.device_pqc_requires_tenant_v7"));
+        }
+        if !facts.bootstrap_completed {
             return Err(StoreError::Conflict("access.bootstrap_required"));
         }
         Ok(Self { adapter, mode })
@@ -511,7 +582,7 @@ fn check_grants(
     // One parameterized SQL statement, one snapshot, stable duplicate/input order.
     let sql = format!(
         r#"
-with state as (select tenancy_mode=$7 and module_version='tenant_v6' and bootstrap_completed_at_epoch is not null as valid from {schema}.access_state where singleton)
+with state as (select tenancy_mode=$7 and module_version in ($8,$9) and bootstrap_completed_at_epoch is not null as valid from {schema}.access_state where singleton)
 select coalesce((select valid from state),false) as valid, exists (
  select 1 from {schema}.accounts a
  join {schema}.access_memberships m on m.account_id=a.id and m.tenant_id=$1
@@ -552,6 +623,8 @@ from unnest($4::text[],$5::text[],$6::text[]) with ordinality q(resource_type,ac
                 &actions,
                 &ids,
                 &mode_name(mode),
+                &ACCESS_SCHEMA_VERSION,
+                &ACCESS_PQC_SCHEMA_VERSION,
             ],
         )
         .map_err(access_db_error)?;
@@ -563,11 +636,12 @@ from unnest($4::text[],$5::text[],$6::text[]) with ordinality q(resource_type,ac
 
 #[cfg(test)]
 mod scan_login_schema_tests {
-    use super::{ACCESS_SCHEMA_VERSION, DDL};
+    use super::{ACCESS_PQC_SCHEMA_VERSION, ACCESS_SCHEMA_VERSION, DDL, PQC_DDL};
 
     #[test]
-    fn tenant_v6_initial_schema_has_relational_scan_login_invariants() {
+    fn both_schema_profiles_have_relational_scan_login_invariants() {
         assert_eq!(ACCESS_SCHEMA_VERSION, "tenant_v6");
+        assert_eq!(ACCESS_PQC_SCHEMA_VERSION, "tenant_v7");
         for required in [
             "scan_login_grants",
             "scan_login_operations",
@@ -579,7 +653,7 @@ mod scan_login_schema_tests {
             "primary key(tenant_id,host_scope,entry_id,device_id,origin_action,origin_operation_id)",
             "unique(tenant_id,session_id)",
         ] {
-            assert!(DDL.contains(required), "missing {required}");
+            assert!(DDL.contains(required) && PQC_DDL.contains(required), "missing {required}");
         }
     }
 }

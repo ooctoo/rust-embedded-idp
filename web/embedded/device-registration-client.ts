@@ -9,43 +9,46 @@ export interface DeviceRegistrationTarget {
   readonly entry_id: string;
   readonly device_id: string;
 }
+export type DeviceProofAlgorithm = "ML-DSA-44" | "Ed25519";
 export interface DeviceRegistrationPublicJwk { readonly kty: "OKP"; readonly crv: "Ed25519"; readonly x: string }
-export interface DeviceRegistrationRecord {
+export interface MlDsa44DevicePublicJwk { readonly kty: "AKP"; readonly alg: "ML-DSA-44"; readonly pub: string }
+export type AnyDevicePublicJwk = DeviceRegistrationPublicJwk | MlDsa44DevicePublicJwk;
+export interface DeviceRegistrationRecord<K extends AnyDevicePublicJwk = DeviceRegistrationPublicJwk> {
   schema_version: 1;
   target: DeviceRegistrationTarget;
   registration_request_id: string;
   device_name: string;
   handle: string;
-  public_jwk: DeviceRegistrationPublicJwk;
+  public_jwk: K;
   key_id: string;
   phase: DeviceRegistrationPhase;
   registration_scope?: string;
 }
-export interface DeviceRegistrationContext {
+export interface DeviceRegistrationContext<K extends AnyDevicePublicJwk = DeviceRegistrationPublicJwk> {
   readonly target: DeviceRegistrationTarget;
   readonly registration_request_id: string;
   readonly device_name: string;
   readonly handle: string;
-  readonly public_jwk: DeviceRegistrationPublicJwk;
+  readonly public_jwk: K;
   readonly key_id: string;
 }
-export interface DeviceRegistrationSigner {
+export interface DeviceRegistrationSigner<K extends AnyDevicePublicJwk = DeviceRegistrationPublicJwk> {
   prepare(input: { target: DeviceRegistrationTarget; registration_request_id: string }): Promise<{
-    handle: string; public_jwk: DeviceRegistrationPublicJwk; key_id: string;
+    handle: string; public_jwk: K; key_id: string;
   }>;
-  signRegistration(input: DeviceRegistrationContext & { challenge: string }): Promise<string>;
-  activate(input: DeviceRegistrationContext): Promise<void>;
-  discard(input: DeviceRegistrationContext): Promise<void>;
+  signRegistration(input: DeviceRegistrationContext<K> & { challenge: string }): Promise<string>;
+  activate(input: DeviceRegistrationContext<K>): Promise<void>;
+  discard(input: DeviceRegistrationContext<K>): Promise<void>;
 }
 export interface DeviceRegistrationAdmission {
   authorize(input: { target: DeviceRegistrationTarget; registration_request_id: string; action: "provision" | "registration-result" }): Promise<{
     credential: string; registration_scope: string; expires_at_unix_secs: number;
   }>;
 }
-export interface DeviceRegistrationStore {
+export interface DeviceRegistrationStore<K extends AnyDevicePublicJwk = DeviceRegistrationPublicJwk> {
   withLock<T>(target: DeviceRegistrationTarget, operation: () => Promise<T>): Promise<T>;
-  load(target: DeviceRegistrationTarget): Promise<DeviceRegistrationRecord | undefined>;
-  save(record: DeviceRegistrationRecord): Promise<void>;
+  load(target: DeviceRegistrationTarget): Promise<DeviceRegistrationRecord<K> | undefined>;
+  save(record: DeviceRegistrationRecord<K>): Promise<void>;
 }
 export interface DeviceRegistrationSnapshot {
   target: DeviceRegistrationTarget;
@@ -54,13 +57,16 @@ export interface DeviceRegistrationSnapshot {
   busy: boolean;
   error?: string;
 }
-export interface DeviceRegistrationClientOptions {
+export interface DeviceRegistrationClientOptions<K extends AnyDevicePublicJwk = DeviceRegistrationPublicJwk> {
   target: DeviceRegistrationTarget;
-  signer: DeviceRegistrationSigner;
+  algorithm?: K extends MlDsa44DevicePublicJwk ? "ML-DSA-44" : "Ed25519";
+  signer: DeviceRegistrationSigner<K>;
   admission: DeviceRegistrationAdmission;
-  store: DeviceRegistrationStore;
+  store: DeviceRegistrationStore<K>;
   transport?: IdentityTransport;
 }
+
+export type MlDsa44DeviceRegistrationOptions = DeviceRegistrationClientOptions<MlDsa44DevicePublicJwk> & { algorithm: "ML-DSA-44" };
 
 const phases: DeviceRegistrationPhase[] = ["prepared", "provision-unknown", "pending", "complete-unknown", "active", "abandoned"];
 const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -100,9 +106,14 @@ function canonicalObject(value: unknown): value is Record<string, unknown> {
 function exactKeys(value: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 }
-function validatePublic(value: unknown): DeviceRegistrationPublicJwk {
+function validatePublic(value: unknown, algorithm: DeviceProofAlgorithm): AnyDevicePublicJwk {
   if (!canonicalObject(value)) throw new RegistrationError("invalid_key");
   const keys = Object.keys(value).sort();
+  if (algorithm === "ML-DSA-44") {
+    if (keys.join(",") !== "alg,kty,pub" || value.kty !== "AKP" || value.alg !== "ML-DSA-44" ||
+      typeof value.pub !== "string" || !/^[A-Za-z0-9_-]{1749}[AQgw]$/.test(value.pub)) throw new RegistrationError("invalid_key");
+    return Object.freeze({ kty: "AKP", alg: "ML-DSA-44", pub: value.pub });
+  }
   if (keys.join(",") !== "crv,kty,x" || value.kty !== "OKP" || value.crv !== "Ed25519" || !b64url32(value.x)) throw new RegistrationError("invalid_key");
   return Object.freeze({ kty: "OKP", crv: "Ed25519", x: value.x });
 }
@@ -119,19 +130,19 @@ function sameTarget(a: DeviceRegistrationTarget, b: DeviceRegistrationTarget) {
 function validName(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && new TextEncoder().encode(value).length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
 }
-function wirePublicJwk(r: DeviceRegistrationRecord) { return { ...r.public_jwk, kid: r.key_id }; }
-function context(r: DeviceRegistrationRecord): DeviceRegistrationContext {
+function wirePublicJwk(r: DeviceRegistrationRecord<AnyDevicePublicJwk>) { return { ...r.public_jwk, kid: r.key_id }; }
+function context(r: DeviceRegistrationRecord<AnyDevicePublicJwk>): DeviceRegistrationContext<AnyDevicePublicJwk> {
   return Object.freeze({ target: r.target, registration_request_id: r.registration_request_id, device_name: r.device_name,
     handle: r.handle, public_jwk: r.public_jwk, key_id: r.key_id });
 }
-function validateRecord(value: unknown, target: DeviceRegistrationTarget): DeviceRegistrationRecord {
+function validateRecord(value: unknown, target: DeviceRegistrationTarget, algorithm: DeviceProofAlgorithm): DeviceRegistrationRecord<AnyDevicePublicJwk> {
   const r = object(value);
   if (!exactKeys(r, ["schema_version", "target", "registration_request_id", "device_name", "handle", "public_jwk", "key_id", "phase", ...(r.registration_scope === undefined ? [] : ["registration_scope"])]) ||
       r.schema_version !== 1 || !canonicalObject(r.target) || !exactKeys(r.target, ["baseUrl", "tenant_id", "client_id", "entry_id", "device_id"]) || !sameTarget(targetValue(r.target), target) ||
       !uuid(r.registration_request_id) || !validName(r.device_name) || typeof r.handle !== "string" || !r.handle || r.handle.length > 512 ||
       !b64url32(r.key_id) || !phases.includes(r.phase as DeviceRegistrationPhase)) throw new RegistrationError("invalid_store");
   if (r.phase === "prepared" || r.phase === "abandoned") { if (r.registration_scope !== undefined) throw new RegistrationError("invalid_store"); }
-  const pub = validatePublic(r.public_jwk);
+  const pub = validatePublic(r.public_jwk, algorithm);
   if (r.registration_scope !== undefined && (typeof r.registration_scope !== "string" || !validId(r.registration_scope))) throw new RegistrationError("invalid_store");
   if (["provision-unknown", "pending", "complete-unknown", "active"].includes(String(r.phase)) && r.registration_scope === undefined) throw new RegistrationError("invalid_store");
   return { schema_version: 1, target, registration_request_id: r.registration_request_id, device_name: r.device_name,
@@ -146,9 +157,10 @@ export function buildDeviceRegistrationProofBytes(input: { tenant_id: string; de
 
 export class DeviceRegistrationClient {
   readonly target: DeviceRegistrationTarget;
-  private readonly signer: DeviceRegistrationSigner;
+  private readonly algorithm: DeviceProofAlgorithm;
+  private readonly signer: DeviceRegistrationSigner<AnyDevicePublicJwk>;
   private readonly admission: DeviceRegistrationAdmission;
-  private readonly store: DeviceRegistrationStore;
+  private readonly store: DeviceRegistrationStore<AnyDevicePublicJwk>;
   private readonly transport: IdentityTransport;
   private listeners = new Set<() => void>();
   private snapshot: DeviceRegistrationSnapshot;
@@ -156,8 +168,12 @@ export class DeviceRegistrationClient {
   private running = false;
   private generation = 0;
 
-  constructor(options: DeviceRegistrationClientOptions) {
+  constructor(options: MlDsa44DeviceRegistrationOptions);
+  constructor(options: DeviceRegistrationClientOptions);
+  constructor(options: DeviceRegistrationClientOptions<AnyDevicePublicJwk>) {
     this.target = targetValue(options.target);
+    this.algorithm = options.algorithm === undefined ? "Ed25519" : options.algorithm;
+    if (this.algorithm !== "ML-DSA-44" && this.algorithm !== "Ed25519") throw new RegistrationError("invalid_algorithm");
     if (!options.signer || !options.admission || !options.store ||
         [options.signer.prepare, options.signer.signRegistration, options.signer.activate, options.signer.discard,
           options.admission.authorize, options.store.withLock, options.store.load, options.store.save].some(method => typeof method !== "function"))
@@ -168,7 +184,7 @@ export class DeviceRegistrationClient {
   }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  private publish(record?: DeviceRegistrationRecord, error?: string) {
+  private publish(record?: DeviceRegistrationRecord<AnyDevicePublicJwk>, error?: string) {
     this.snapshot = { target: this.target, phase: record?.phase ?? "empty", ...(record ? { key_id: record.key_id } : {}), busy: this.running, ...(error ? { error } : {}) };
     this.listeners.forEach(listener => listener());
   }
@@ -197,12 +213,12 @@ export class DeviceRegistrationClient {
       }
     }
   }
-  private async reload(): Promise<DeviceRegistrationRecord | undefined> {
+  private async reload(): Promise<DeviceRegistrationRecord<AnyDevicePublicJwk> | undefined> {
     const gen = this.generation; this.check(gen);
     const raw = await this.store.load(this.target); this.check(gen);
-    return raw === undefined ? undefined : validateRecord(raw, this.target);
+    return raw === undefined ? undefined : validateRecord(raw, this.target, this.algorithm);
   }
-  private async save(r: DeviceRegistrationRecord, gen: number) {
+  private async save(r: DeviceRegistrationRecord<AnyDevicePublicJwk>, gen: number) {
     this.check(gen); await this.store.save(r); this.check(gen);
   }
   private async refresh(error?: string) {
@@ -223,7 +239,7 @@ export class DeviceRegistrationClient {
     if (response.status !== expectedStatus) throw new RegistrationError(response.status === 404 ? "not_found" : "request_failed", response.status);
     try { const value = object(await response.json()); this.check(); return value; } catch (error) { this.check(); throw error instanceof RegistrationError ? error : new RegistrationError("invalid_response"); }
   }
-  private checkResult(value: Record<string, unknown>, r: DeviceRegistrationRecord) {
+  private checkResult(value: Record<string, unknown>, r: DeviceRegistrationRecord<AnyDevicePublicJwk>) {
     if (!exactKeys(value, ["tenant_id", "client_id", "device_id", "expected_key_id", "created_at_unix_secs", "expires_at_unix_secs", "completed_at_unix_secs", "status", "version", "proof_key_id", "key_version"]) ||
         value.tenant_id !== this.target.tenant_id || value.client_id !== this.target.client_id || value.device_id !== this.target.device_id ||
         value.expected_key_id !== r.key_id || !safeTime(value.created_at_unix_secs) || !safeTime(value.expires_at_unix_secs) ||
@@ -235,7 +251,7 @@ export class DeviceRegistrationClient {
         value.completed_at_unix_secs === null && (value.status !== "pending" || value.version !== 1 || value.proof_key_id !== null || value.key_version !== null)) throw new RegistrationError("registration_changed");
     return value;
   }
-  private async authorize(r: DeviceRegistrationRecord, action: "provision" | "registration-result") {
+  private async authorize(r: DeviceRegistrationRecord<AnyDevicePublicJwk>, action: "provision" | "registration-result") {
     this.check();
     const grant = await this.admission.authorize({ target: this.target, registration_request_id: r.registration_request_id, action });
     this.check();
@@ -245,20 +261,20 @@ export class DeviceRegistrationClient {
     if (r.registration_scope === undefined) r.registration_scope = grant.registration_scope;
     return grant;
   }
-  private async lookup(r: DeviceRegistrationRecord): Promise<Record<string, unknown>> {
+  private async lookup(r: DeviceRegistrationRecord<AnyDevicePublicJwk>): Promise<Record<string, unknown>> {
     const grant = await this.authorize(r, "registration-result");
     if (grant.expires_at_unix_secs <= Math.floor(Date.now() / 1000)) throw new RegistrationError("admission_expired");
     const value = await this.request("/devices/registration-result", { tenant_id: this.target.tenant_id,
       device_id: this.target.device_id, registration_request_id: r.registration_request_id }, 200, grant.credential);
     this.check(); return this.checkResult(value, r);
   }
-  private async activate(r: DeviceRegistrationRecord, result: Record<string, unknown>, gen: number) {
+  private async activate(r: DeviceRegistrationRecord<AnyDevicePublicJwk>, result: Record<string, unknown>, gen: number) {
     this.check(gen);
     if (result.completed_at_unix_secs === null || result.status !== "active" || result.proof_key_id !== r.key_id || result.key_version !== 1) throw new RegistrationError("registration_pending");
     await this.signer.activate(context(r)); this.check(gen);
     r.phase = "active"; await this.save(r, gen); this.publish(r);
   }
-  private async provisionRecord(r: DeviceRegistrationRecord, gen: number) {
+  private async provisionRecord(r: DeviceRegistrationRecord<AnyDevicePublicJwk>, gen: number) {
     const grant = await this.authorize(r, "provision");
     this.check(gen);
     r.phase = "provision-unknown"; await this.save(r, gen); this.publish(r);
@@ -278,21 +294,21 @@ export class DeviceRegistrationClient {
       if (!validName(deviceName)) throw new RegistrationError("invalid_name");
       if (await this.reload()) throw new RegistrationError("existing_registration");
       const id = secureRandomUuid();
-      let created: Awaited<ReturnType<DeviceRegistrationSigner["prepare"]>> | undefined;
+      let created: Awaited<ReturnType<DeviceRegistrationSigner<AnyDevicePublicJwk>["prepare"]>> | undefined;
       let saved = false;
       let saveAttempted = false;
       let storageUnknown = false;
       try {
         created = await this.signer.prepare({ target: this.target, registration_request_id: id }); this.check(gen);
         const r = validateRecord({ schema_version: 1, target: this.target, registration_request_id: id, device_name: deviceName,
-          handle: created.handle, public_jwk: created.public_jwk, key_id: created.key_id, phase: "prepared" }, this.target);
-        const canonicalKey = await keyId(r.public_jwk.x); this.check(gen);
+          handle: created.handle, public_jwk: created.public_jwk, key_id: created.key_id, phase: "prepared" }, this.target, this.algorithm);
+        const canonicalKey = await keyId(r.public_jwk); this.check(gen);
         if (canonicalKey !== r.key_id) throw new RegistrationError("invalid_key");
         saveAttempted = true; await this.store.save(r); saved = true; this.check(gen); this.publish(r);
       } catch (error) {
         if (created && saveAttempted && !saved) try {
           const persisted = await this.store.load(this.target); this.check(gen);
-          saved = !!persisted && (persisted as DeviceRegistrationRecord).registration_request_id === id;
+          saved = !!persisted && (persisted as DeviceRegistrationRecord<AnyDevicePublicJwk>).registration_request_id === id;
         } catch { storageUnknown = true; }
         if (created && !saved && (!saveAttempted || !storageUnknown)) try { await this.signer.discard({ target: this.target, registration_request_id: id, device_name: deviceName,
           handle: created.handle, public_jwk: created.public_jwk, key_id: created.key_id }); } catch { /* Candidate was never sent remotely. */ }
@@ -338,7 +354,7 @@ export class DeviceRegistrationClient {
         if (!exactKeys(challenge, ["challenge", "expires_at_unix_secs"]) || !b64url32(challenge.challenge) || !safeTime(challenge.expires_at_unix_secs) || challenge.expires_at_unix_secs <= Math.floor(Date.now() / 1000)) throw new RegistrationError("challenge_invalid");
         if ((result.expires_at_unix_secs as number) <= Math.floor(Date.now() / 1000)) throw new RegistrationError("registration_expired");
         const signature = await this.signer.signRegistration({ ...context(r), challenge: challenge.challenge }); this.check(gen);
-        if (!b64url64(signature) || Math.floor(Date.now() / 1000) >= challenge.expires_at_unix_secs || Math.floor(Date.now() / 1000) >= (result.expires_at_unix_secs as number)) throw new RegistrationError("signature_invalid");
+        if (!(this.algorithm === "Ed25519" ? b64url64(signature) : typeof signature === "string" && /^[A-Za-z0-9_-]{3226}[AEIMQUYcgkosw048]$/.test(signature)) || Math.floor(Date.now() / 1000) >= challenge.expires_at_unix_secs || Math.floor(Date.now() / 1000) >= (result.expires_at_unix_secs as number)) throw new RegistrationError("signature_invalid");
         r.phase = "complete-unknown"; await this.save(r, gen); this.publish(r);
         if (Math.floor(Date.now() / 1000) >= challenge.expires_at_unix_secs || Math.floor(Date.now() / 1000) >= (result.expires_at_unix_secs as number)) throw new RegistrationError("registration_expired");
         const key = await this.request("/devices/complete", { tenant_id: this.target.tenant_id, device_id: this.target.device_id,
@@ -360,8 +376,10 @@ export class DeviceRegistrationClient {
   dispose() { this.disposed = true; this.generation++; this.listeners.clear(); }
 }
 
-async function keyId(x: string): Promise<string> {
-  const bytes = new TextEncoder().encode(`{"crv":"Ed25519","kty":"OKP","x":"${x}"}`);
+async function keyId(key: AnyDevicePublicJwk): Promise<string> {
+  const bytes = new TextEncoder().encode(key.kty === "AKP"
+    ? `{"alg":"ML-DSA-44","kty":"AKP","pub":"${key.pub}"}`
+    : `{"crv":"Ed25519","kty":"OKP","x":"${key.x}"}`);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }

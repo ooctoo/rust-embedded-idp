@@ -22,6 +22,9 @@ struct Db {
 }
 impl Db {
     fn new(mode: TenancyMode) -> Self {
+        Self::new_with_device_pqc(mode, false)
+    }
+    fn new_with_device_pqc(mode: TenancyMode, pq: bool) -> Self {
         let uri = env::var("EMBEDDED_IDP_TEST_PG_CONNECTION_URI")
             .expect("explicit test database required");
         let id = UuidV7IdGenerator.next_id("schema").replace('-', "");
@@ -55,9 +58,14 @@ impl Db {
             },
         })
         .unwrap();
-        adapter
-            .initialize_access_schema(mode, &PermissionCatalog::new(vec![]).unwrap())
-            .unwrap();
+        let catalog = PermissionCatalog::new(vec![]).unwrap();
+        let facts = if pq {
+            adapter.initialize_access_schema_with_device_pqc(mode, &catalog)
+        } else {
+            adapter.initialize_access_schema(mode, &catalog)
+        }
+        .unwrap();
+        assert_eq!(facts.version, if pq { "tenant_v7" } else { "tenant_v6" });
         Self {
             adapter,
             uri,
@@ -3980,10 +3988,15 @@ fn b2_request(
 }
 
 struct B2DeviceKey {
-    key: ring::signature::Ed25519KeyPair,
+    key: FixtureDeviceSigner,
     public_jwk: String,
     key_id: String,
 }
+enum FixtureDeviceSigner {
+    Ed25519(ring::signature::Ed25519KeyPair),
+    MlDsa44(Box<ml_dsa::SigningKey<ml_dsa::MlDsa44>>),
+}
+
 impl B2DeviceKey {
     fn test_key(seed: [u8; 32]) -> Self {
         use base64ct::{Base64UrlUnpadded, Encoding};
@@ -3995,9 +4008,38 @@ impl B2DeviceKey {
             ring::digest::digest(&ring::digest::SHA256, thumbprint_input.as_bytes()).as_ref(),
         );
         Self {
-            key,
+            key: FixtureDeviceSigner::Ed25519(key),
             public_jwk: json!({"kty":"OKP","crv":"Ed25519","x":x,"kid":key_id}).to_string(),
             key_id,
+        }
+    }
+    fn post_quantum(seed: [u8; 32]) -> Self {
+        use base64ct::Base64UrlUnpadded;
+        use ml_dsa::{Keypair, MlDsa44, SigningKey};
+        use sha2::{Digest, Sha256};
+        let key = SigningKey::<MlDsa44>::from_seed(&seed.into());
+        let public = Base64UrlUnpadded::encode_string(&key.verifying_key().encode());
+        let key_id = Base64UrlUnpadded::encode_string(&Sha256::digest(format!(
+            r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":"{public}"}}"#
+        )));
+        Self {
+            key: FixtureDeviceSigner::MlDsa44(Box::new(key)),
+            public_jwk: json!({"alg":"ML-DSA-44","kty":"AKP","pub":public,"kid":key_id})
+                .to_string(),
+            key_id,
+        }
+    }
+    fn sign(&self, input: &[u8]) -> String {
+        use base64ct::Base64UrlUnpadded;
+        use ml_dsa::{MlDsa44, Signature, Signer};
+        match &self.key {
+            FixtureDeviceSigner::Ed25519(key) => {
+                Base64UrlUnpadded::encode_string(key.sign(input).as_ref())
+            }
+            FixtureDeviceSigner::MlDsa44(key) => {
+                let signature: Signature<MlDsa44> = key.sign(input);
+                Base64UrlUnpadded::encode_string(&signature.encode())
+            }
         }
     }
 }
@@ -4047,7 +4089,7 @@ fn b2_proof_headers(
         None => build_request_proof_bytes(&binding, &presentation),
     }
     .unwrap();
-    let signature = Base64UrlUnpadded::encode_string(key.key.sign(&canonical).as_ref());
+    let signature = key.sign(&canonical);
     vec![
         ("x-embedded-idp-tenant-id".into(), tenant.into()),
         ("x-device-id".into(), device_id.into()),
@@ -4110,8 +4152,7 @@ fn b3_register_device(
         &challenge,
     )
     .unwrap();
-    use base64ct::{Base64UrlUnpadded, Encoding};
-    let signature = Base64UrlUnpadded::encode_string(key.key.sign(&signed).as_ref());
+    let signature = key.sign(&signed);
     let body = json!({"tenant_id":"0","device_id":device_id,"public_jwk":serde_json::from_str::<Value>(&key.public_jwk).unwrap(),"challenge":challenge,"signature":signature}).to_string();
     let (status, response) = b2_request(
         host,
@@ -4175,7 +4216,7 @@ fn b3_scan_proof(
     .unwrap();
     let canonical =
         build_scan_login_proof_bytes(&binding, &proof, action, target_client_id, entry_id).unwrap();
-    proof.signature = base64ct::Base64UrlUnpadded::encode_string(key.key.sign(&canonical).as_ref());
+    proof.signature = key.sign(&canonical);
     vec![
         ("x-embedded-idp-tenant-id".into(), "0".into()),
         ("x-device-id".into(), device_id.into()),
@@ -4571,6 +4612,16 @@ fn b3_scan_fixture(client_check: &str) {
 #[test]
 #[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
 fn a02b_b2_device_proofs_bind_registration_auth_refresh_and_shared_oidc_exchange() {
+    a02b_b2_device_proofs(false);
+}
+
+#[test]
+#[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn explicit_pqc_binds_device_login_refresh_and_oidc_exchange() {
+    a02b_b2_device_proofs(true);
+}
+
+fn a02b_b2_device_proofs(post_quantum: bool) {
     use base64ct::{Base64UrlUnpadded, Encoding};
     use embedded_idp_core::{
         access::{
@@ -4582,7 +4633,7 @@ fn a02b_b2_device_proofs_bind_registration_auth_refresh_and_shared_oidc_exchange
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let db = Db::new(TenancyMode::Disabled);
+    let db = Db::new_with_device_pqc(TenancyMode::Disabled, post_quantum);
     db.bootstrap();
     db.seed_management_client();
     let setup = db.start_explicit("/identity", "/console");
@@ -4615,10 +4666,12 @@ fn a02b_b2_device_proofs_bind_registration_auth_refresh_and_shared_oidc_exchange
         "51515151-5151-4151-8151-515151515151",
         "62626262-6262-4262-8262-626262626262",
     ];
-    let keys = [
-        B2DeviceKey::test_key([0x31; 32]),
-        B2DeviceKey::test_key([0x62; 32]),
-    ];
+    let make_key = if post_quantum {
+        B2DeviceKey::post_quantum
+    } else {
+        B2DeviceKey::test_key
+    };
+    let keys = [make_key([0x31; 32]), make_key([0x62; 32])];
     let grants = json!([
         {"grant_id":"proof-grant-one","tenant_id":"0","client_id":"proof-one","device_id":device_ids[0],"credential_hash":embedded_idp_core::PhcClientSecretCodec.hash_client_secret(admission_secret).unwrap(),"issued_at_unix_secs":now-1,"expires_at_unix_secs":now+300},
         {"grant_id":"proof-grant-two","tenant_id":"0","client_id":"proof-two","device_id":device_ids[1],"credential_hash":embedded_idp_core::PhcClientSecretCodec.hash_client_secret(admission_secret).unwrap(),"issued_at_unix_secs":now-1,"expires_at_unix_secs":now+300}
@@ -4644,6 +4697,13 @@ fn a02b_b2_device_proofs_bind_registration_auth_refresh_and_shared_oidc_exchange
     let mut config: Value =
         serde_json::from_slice(&fs::read(db.dir.join("explicit.json")).unwrap()).unwrap();
     config["version"] = json!(2);
+    if post_quantum {
+        b3_write_private(&db.dir.join("device-oidc.seed"), &[19; 32]);
+        let runtime = config["runtime"].as_object_mut().unwrap();
+        runtime.insert("device_proof_crypto".into(), "ML-DSA-44".into());
+        runtime.insert("signing_algorithm".into(), "ML-DSA-44".into());
+        runtime.insert("signing_key_file".into(), "device-oidc.seed".into());
+    }
     config["runtime"]["device_admission_providers"] =
         json!([{"id":"enrollment","grants_file":"proof-grants.json"}]);
     config["business_entries"] = json!([
@@ -4693,8 +4753,7 @@ fn a02b_b2_device_proofs_bind_registration_auth_refresh_and_shared_oidc_exchange
             challenge,
         )
         .unwrap();
-        let signature =
-            Base64UrlUnpadded::encode_string(keys[index].key.sign(&registration_bytes).as_ref());
+        let signature = keys[index].sign(&registration_bytes);
         let complete = json!({"tenant_id":"0","device_id":device_ids[index],"public_jwk":serde_json::from_str::<Value>(&keys[index].public_jwk).unwrap(),"challenge":challenge,"signature":signature}).to_string();
         let headers = vec![("x-embedded-idp-tenant-id".into(), "0".into())];
         let (status, response) = b2_request(
@@ -5971,3 +6030,224 @@ mod security_runtime;
 
 #[path = "reference_host/multi_tenant_management.rs"]
 mod multi_tenant_management;
+
+#[test]
+#[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn explicit_pqc_http_discovery_jwt_and_device_registration() {
+    use base64ct::Base64UrlUnpadded;
+    use embedded_idp_core::{build_device_registration_proof_bytes, ClientSecretHasher};
+    use ml_dsa::{Keypair, MlDsa44, Signature, Signer, SigningKey};
+    use sha2::{Digest, Sha256};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let db = Db::new_with_device_pqc(TenancyMode::Disabled, true);
+    db.bootstrap();
+    db.seed_management_client();
+    let setup = db.start_explicit("/identity", "/console");
+    let admin = setup.json(
+        "POST",
+        "/identity/admin/auth/login",
+        None,
+        None,
+        Some(json!({"email":"admin@example.test","password":"Runtime-Admin123"})),
+        200,
+    );
+    setup.json("POST","/identity/admin/clients/upsert",Some(token(&admin)),None,Some(json!({"client_id":"pq-client","client_name":"PQ client","redirect_uris":["http://127.0.0.1/callback"],"client_type":"public_desktop","pkce_required":true})),200);
+    drop(setup);
+
+    let device_id = "51515151-5151-4151-8151-515151515151";
+    let admission_secret = "synthetic-pq-fixture-admission-credential";
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let grants = json!([{"grant_id":"pqc-grant","tenant_id":"0","client_id":"pq-client","device_id":device_id,"credential_hash":embedded_idp_core::PhcClientSecretCodec.hash_client_secret(admission_secret).unwrap(),"issued_at_unix_secs":now-1,"expires_at_unix_secs":now+300}]);
+    b3_write_private(
+        &db.dir.join("pqc-grants.json"),
+        &serde_json::to_vec(&grants).unwrap(),
+    );
+    b3_write_private(&db.dir.join("key.seed"), &[17; 32]);
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _ = db.explicit_command(port, db.mode, "/identity", "/console");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(db.dir.join("explicit.json")).unwrap()).unwrap();
+    config["version"] = json!(2);
+    let runtime = config["runtime"].as_object_mut().unwrap();
+    runtime.insert("signing_algorithm".into(), "ML-DSA-44".into());
+    runtime.insert("device_proof_crypto".into(), "ML-DSA-44".into());
+    runtime.insert("signing_key_file".into(), "key.seed".into());
+    runtime.insert(
+        "device_admission_providers".into(),
+        json!([{"id":"enrollment","grants_file":"pqc-grants.json"}]),
+    );
+    config["business_entries"] = json!([{"login_entry":"pq-client","client_id":"pq-client","tenant_policy":{"kind":"fixed","tenant_id":"0"},"mount_prefix":"/product","require_device_proof":true,"device":{"admission_provider":"enrollment","profile_provider":"device-proof-v2","audience":"pqc-device","paths":{"login":"/product/auth/login","selection":"/product/auth/tenant-selection/complete","refresh":"/product/auth/refresh","heartbeat":"/product/devices/heartbeat","oidc_token":"/oidc/token"}},"oidc":{"enabled":true}}]);
+    let host = db.start_command(port, &mut db.explicit_command_from_config(config));
+    let discovery = host.json(
+        "GET",
+        "/.well-known/openid-configuration",
+        None,
+        None,
+        None,
+        200,
+    );
+    assert_eq!(
+        discovery["id_token_signing_alg_values_supported"],
+        json!(["ML-DSA-44"])
+    );
+    let jwks = host.json("GET", "/oidc/jwks", None, None, None, 200);
+    assert_eq!(jwks["keys"][0]["kty"], "AKP");
+    assert_eq!(jwks["keys"][0]["pub"].as_str().unwrap().len(), 1750);
+    for missing in ["n", "x", "priv"] {
+        assert!(jwks["keys"][0].get(missing).is_none());
+    }
+    let admin = host.json(
+        "POST",
+        "/identity/admin/auth/login",
+        None,
+        None,
+        Some(json!({"email":"admin@example.test","password":"Runtime-Admin123"})),
+        200,
+    );
+    let header = Base64UrlUnpadded::decode_vec(token(&admin).split('.').next().unwrap()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&header).unwrap()["alg"],
+        "ML-DSA-44"
+    );
+    host.json(
+        "GET",
+        "/identity/admin/access/roles",
+        Some(token(&admin)),
+        None,
+        None,
+        200,
+    );
+
+    let signing = SigningKey::<MlDsa44>::from_seed(&[18; 32].into());
+    let public = Base64UrlUnpadded::encode_string(&signing.verifying_key().encode());
+    let kid = Base64UrlUnpadded::encode_string(&Sha256::digest(format!(
+        r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":"{public}"}}"#
+    )));
+    let jwk = json!({"alg":"ML-DSA-44","kty":"AKP","pub":public,"kid":kid});
+    let request_id = "71717171-7171-4171-8171-717171717170";
+    let headers = vec![(
+        "x-embedded-idp-device-admission".into(),
+        format!("pqc-grant.{admission_secret}"),
+    )];
+    let body = |key: Value| {
+        json!({"tenant_id":"0","device_id":device_id,"registration_request_id":request_id,"device_name":"PQC fixture","public_jwk":key}).to_string()
+    };
+    let old_jwk: Value = serde_json::from_str(&B2DeviceKey::test_key([18; 32]).public_jwk).unwrap();
+    let (status, _) = b2_request(
+        &host,
+        "POST",
+        "/product/devices/provision",
+        "application/json",
+        &headers,
+        &body(old_jwk),
+    );
+    assert_eq!(status, 400);
+    let (status, response) = b2_request(
+        &host,
+        "POST",
+        "/product/devices/provision",
+        "application/json",
+        &headers,
+        &body(jwk.clone()),
+    );
+    assert_eq!(status, 201, "{response}");
+    let challenge = host.json("POST","/product/devices/proof/challenges",None,Some("0"),Some(json!({"tenant_id":"0","device_id":device_id,"purpose":embedded_idp_core::DEVICE_REGISTRATION_PURPOSE})),200)["challenge"].as_str().unwrap().to_owned();
+    let input = build_device_registration_proof_bytes("0", device_id, &kid, &challenge).unwrap();
+    let signature: Signature<MlDsa44> = signing.sign(&input);
+    let signature = Base64UrlUnpadded::encode_string(&signature.encode());
+    host.json("POST","/product/devices/complete",None,Some("0"),Some(json!({"tenant_id":"0","device_id":device_id,"public_jwk":jwk,"challenge":challenge,"signature":signature})),200);
+    let row = db
+        .adapter
+        .connect()
+        .unwrap()
+        .query_one(
+            &format!(
+                "select algorithm from {}.device_proof_keys where key_id=$1",
+                db.adapter.schema_name()
+            ),
+            &[&kid],
+        )
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "ml-dsa-44");
+}
+
+#[test]
+#[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn tenant_v6_keeps_existing_layout_and_rejects_device_pqc_only() {
+    let db = Db::new(TenancyMode::Disabled);
+    db.bootstrap();
+    let catalog = PermissionCatalog::new(vec![]).unwrap();
+    assert!(matches!(
+        db.adapter
+            .initialize_access_schema_with_device_pqc(db.mode, &catalog),
+        Err(embedded_idp_core::StoreError::Conflict(
+            "access.device_pqc_requires_tenant_v7"
+        ))
+    ));
+    assert!(matches!(
+        PostgresAccessStore::new_with_device_pqc(db.adapter.clone(), db.mode, true),
+        Err(embedded_idp_core::StoreError::Conflict(
+            "access.device_pqc_requires_tenant_v7"
+        ))
+    ));
+    let facts = db.adapter.inspect_access_schema(db.mode).unwrap();
+    assert_eq!(facts.version, "tenant_v6");
+    assert!(facts.bootstrap_completed);
+    assert!(PostgresAccessStore::new(db.adapter.clone(), db.mode).is_ok());
+
+    db.seed_management_client();
+    let login = || Some(json!({"email":"admin@example.test","password":"Runtime-Admin123"}));
+    let alg = |value: &Value| {
+        use base64ct::Base64UrlUnpadded;
+        let header =
+            Base64UrlUnpadded::decode_vec(token(value).split('.').next().unwrap()).unwrap();
+        serde_json::from_slice::<Value>(&header).unwrap()["alg"].clone()
+    };
+    let current = db.start_explicit("/identity", "/console");
+    let admin = current.json(
+        "POST",
+        "/identity/admin/auth/login",
+        None,
+        None,
+        login(),
+        200,
+    );
+    assert_eq!(alg(&admin), "RS256");
+    drop(current);
+
+    // Opting into JWT signing alone leaves v6 and Ed25519 device policy intact.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let _ = db.explicit_command(port, db.mode, "/identity", "/console");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(db.dir.join("explicit.json")).unwrap()).unwrap();
+    b3_write_private(&db.dir.join("jwt-only.seed"), &[34; 32]);
+    config["runtime"]["signing_algorithm"] = "ML-DSA-44".into();
+    config["runtime"]["signing_key_file"] = "jwt-only.seed".into();
+    let host = db.start_command(port, &mut db.explicit_command_from_config(config));
+    let admin = host.json(
+        "POST",
+        "/identity/admin/auth/login",
+        None,
+        None,
+        login(),
+        200,
+    );
+    assert_eq!(alg(&admin), "ML-DSA-44");
+    assert_eq!(
+        db.adapter.inspect_access_schema(db.mode).unwrap().version,
+        "tenant_v6"
+    );
+}

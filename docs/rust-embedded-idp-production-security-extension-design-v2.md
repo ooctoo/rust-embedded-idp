@@ -1,5 +1,9 @@
 # rust-embedded-idp Production Security Extension Design v2
 
+> The classical algorithms in these v2 design describe the historical or
+> explicit-legacy profile. For current reference defaults and key formats,
+> see [post-quantum signatures](post-quantum-signatures.md).
+
 Updated: 2026-08-07
 
 ## 1. Authority and status

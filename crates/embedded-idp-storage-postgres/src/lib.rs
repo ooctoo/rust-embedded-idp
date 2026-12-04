@@ -26,7 +26,7 @@ pub use access::{
     PostgresSecurityOutboxTransaction, PostgresSelfPasswordChangeReadTransaction,
     PostgresSelfPasswordChangeWriteTransaction, PostgresSelfSessionMutationTransaction,
     PostgresSelfSessionReadTransaction, PostgresTenantAuthTransaction,
-    PostgresTenantEmailVerificationTransaction, ACCESS_SCHEMA_VERSION,
+    PostgresTenantEmailVerificationTransaction, ACCESS_PQC_SCHEMA_VERSION, ACCESS_SCHEMA_VERSION,
 };
 pub use adapter::{PgPooledConnection, PostgresStorageAdapter};
 pub use config::{

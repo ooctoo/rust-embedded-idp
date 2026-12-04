@@ -1,5 +1,9 @@
 # A04-B 宿主接入：登记、signer、admission与恢复
 
+> The classical algorithms in these integration notes describe the historical or
+> explicit-legacy profile. For current reference defaults and key formats,
+> see [post-quantum signatures](post-quantum-signatures.md).
+
 对应[详细设计](a04-b-technical-design.md)与[实施方案](a04-b-implementation-plan.md)。包主入口提供独立登记客户端及React组件，不依赖本人登录会话。登记完成只是激活设备证明密钥；本人绑定仍须后续持钥登录。
 
 ## 接入职责

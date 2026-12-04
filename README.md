@@ -2,7 +2,7 @@
 
 可嵌入 Rust 宿主的身份与访问控制模块，提供账号、租户、角色、资源权限、设备证明和 OAuth/OIDC。仓库另有 React 管理后台、宿主可嵌入的 React 登录组件，以及用于开发的独立参考服务。参考服务不是生产宿主。
 
-当前里程碑为 **3.0.0**：统一设备生命周期、双向扫码授权、Pending 交付恢复、原操作终止与显式私网 HTTP 开发接入。数据库基线为 `tenant_v6`；从已发布 2.0.0 升级需按[统一升级手册](docs/device-scan-login-upgrade.md)执行 v3→v4→v5→v6，详见[CHANGELOG](CHANGELOG.md)。
+当前工作版本为 **3.1.0**：延续 3.0.0 的登录与扫码能力，保留 RS256、Ed25519 和 `tenant_v6` 默认策略，并新增[显式启用 ML-DSA-44](docs/post-quantum-signatures.md)的能力。4.0 才计划切换默认算法；本版无需迁移已有 `tenant_v6`。从 2.0.0 升级仍按[统一升级手册](docs/device-scan-login-upgrade.md)执行 v3→v4→v5→v6。
 
 ## 设计目标与边界
 
@@ -14,7 +14,7 @@
 - **两种租户模式**：`disabled` 使用单一业务域 `0`；`enabled` 使用真实租户，保留 `0` 作为平台管理域。模式由启动配置固定，不由请求选择。用户创建时必须属于一个域，同一 user ID 和凭证可以加入多个租户。
 - **先认证、再授权**：业务会话绑定租户。用户可查看自己的角色；宿主在实际业务接口中以经过认证的用户、租户、资源类型、动作和资源 ID 调用权限检查。IdP 不代替宿主检查报告等业务资源是否存在或属于该租户。
 - **租户内业务权限动态管理**：IdP Core 按 `(tenant_id, business_id, resource_type, action)` 管理业务权限定义；Enabled 模式中相同的 `report::read` 在不同租户是独立记录，可有不同的说明和启停状态，Disabled 模式固定在 `0`。具备目标域管理权限的人可手动创建权限、维护角色与分配，既可使用 IdP 独立管理后台，也可使用宿主控制台。IdP 只管理标识与授权，具体业务含义和实际检查位置由宿主决定。
-- **管理与业务隔离**：管理登录、令牌用途和路由独立；管理 API 只服务管理端。参考服务使用真实 RS256/Ed25519 适配器，不把开发身份 Header、旧 API key 或空 JWKS 作为生产默认值。
+- **管理与业务隔离**：管理登录、令牌用途和路由独立；管理 API 只服务管理端。参考服务默认使用 RS256 和 Ed25519，ML-DSA-44 需显式选择，不把开发身份 Header、旧 API key 或空 JWKS 作为生产默认值。
 
 独立部署使用一个 IdP 数据库和一个服务（管理端 + 对外 API）。嵌入部署时，宿主组合 Core、存储和所需的 Axum 路由；IdP 管理端可独立运行、由宿主挂载，或不对外提供。需要在宿主控制台管理权限时，可复用 IdP 的管理接口与前端能力。管理端与宿主中的 IdP 模块始终连接**同一 IdP 数据库和 schema**；宿主自行选择业务表所在数据库和 schema，只要不与 IdP 对象重名，也可与 IdP 共用 schema。见[宿主集成说明](docs/host-integration-v1.md)。
 
@@ -29,7 +29,7 @@
 
 ## 当前能力与限制
 
-3.0.0 两种模式均使用 `tenant_v6`；2.0.0 的历史基线为 `tenant_v3`。已接通注册与邮箱验证、登录与选租户、会话/refresh、OIDC、租户设备、角色与资源授权，以及租户/成员/角色/权限目录/设备/会话/客户端/审计管理。业务权限定义可按租户和业务标识创建、读取、修改、启停和归档，并与同租户同业务角色关联。React 管理后台接入真实 API；本地 `@embedded-idp/react` 主入口提供登录、租户选择和本人角色列表，`/admin` 子入口提供权限目录组件，React 19 由宿主提供。
+当前两种租户模式默认均使用 `tenant_v6`，显式启用后量子设备证明需新建 `tenant_v7`；2.0.0 的历史基线为 `tenant_v3`。已接通注册与邮箱验证、登录与选租户、会话/refresh、OIDC、租户设备、角色与资源授权，以及租户/成员/角色/权限目录/设备/会话/客户端/审计管理。业务权限定义可按租户和业务标识创建、读取、修改、启停和归档，并与同租户同业务角色关联。React 管理后台接入真实 API；本地 `@embedded-idp/react` 主入口提供登录、租户选择和本人角色列表，`/admin` 子入口提供权限目录组件，React 19 由宿主提供。
 
 仓库提供[无租户嵌入宿主示例](examples/no-tenant-host/README.md)：另起 Axum 业务进程，复用 IdP 业务路由和 React 登录组件，并在宿主报告接口中检查 `report::read::<id>`。该示例的配置模板和启动命令均在 `examples/no-tenant-host` 内，不依赖根目录的开发环境脚本；[Enabled嵌入宿主示例](examples/tenant-host/README.md)现已提供Fixed/Choose、租户报告隔离、授权过滤列表和独立管理组件，并完成局部验证。`web/embedded/demo.html` 仍只使用模拟响应。设备自助已提供[A04-A本人列表、详情、解绑和回执恢复组件](docs/a04-a-integration.md)；[A04-B登记、宿主signer/admission接入与恢复组件](docs/a04-b-integration.md)也已完成局部实施。[A04-C双签轮换与结果核对组件](docs/a04-c-integration.md)已完成局部实施。[A04-D双向扫码、交付确认及恢复组件](docs/a04-d-integration.md)已完成局部实施。原生持钥接入及性能验收仍未完成；管理后台本地整体验收及未覆盖环境见[UI-F报告](docs/ui-f-implementation-result.md)。
 
@@ -61,7 +61,9 @@ pnpm --dir web build
 ./scripts/dev_env.sh enabled db-init
 ```
 
-`key-init` 只在密钥不存在时创建 `.local/idp-signing-key.der`，不会覆盖。`db-init` 在目标 schema 中创建本分支的 `tenant_v6` IdP 对象，允许保留不冲突的宿主对象；重复执行只核对同模式的现有结构和状态，不清除数据，也不创建管理员。对象重名、旧版或不兼容的 IdP 结构会被拒绝；启动不会自动迁移旧 schema。
+`key-init` 只在密钥不存在时创建默认的 `.local/idp-signing-key.der`，不会覆盖。`db-init` 在目标 schema 中创建默认的 `tenant_v6` IdP 对象（显式启用后量子设备证明时则为 `tenant_v7`），允许保留不冲突的宿主对象；重复执行只核对同模式的现有结构和状态，不清除数据，也不创建管理员。对象重名、旧版或不兼容的 IdP 结构会被拒绝；启动不会自动迁移旧 schema。
+
+支持数据库管理员预建 schema，并向初始化账号授予该 schema 的 `USAGE`、`CREATE` 权限；账号无需数据库级 `CREATE` 或 schema 所有权。已有 schema 不再执行创建 schema 的语句，首次建表会在同一事务内校验结构后提交；schema 缺失时仍按账号权限创建。本地开发脚本保留固定 schema 名称，自定义名称使用[直接初始化入口](docs/standalone-app-v1.md#initialize-an-administrator-provisioned-schema)或宿主注入配置。对象权限与在线角色授权由部署方管理，详见[设计与实施方案](docs/precreated-schema-initialization-design.md)。
 
 每个模式需单独执行一次**离线管理员初始化**，邮箱由你指定，密码只能通过标准输入传入，不能放进命令参数或 `.env`。下面是在 zsh/bash 中输入不回显密码的示例：
 

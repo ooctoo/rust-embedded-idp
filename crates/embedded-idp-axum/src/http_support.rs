@@ -166,16 +166,24 @@ pub(crate) fn jwks_response(document: JwksDocument) -> JwksHttpResponse {
         keys: document
             .keys
             .into_iter()
-            .map(|key| JwkHttpResponse {
-                kid: key.key_id,
-                kty: key.key_type,
-                alg: key.algorithm,
-                public_key_use: key.public_key_use,
-                crv: key.curve,
-                n: key.modulus,
-                e: key.exponent,
-                x: key.x,
-                y: key.y,
+            .map(|mut key| {
+                let public = if key.key_type == "AKP" {
+                    key.x.take()
+                } else {
+                    None
+                };
+                JwkHttpResponse {
+                    kid: key.key_id,
+                    kty: key.key_type,
+                    alg: key.algorithm,
+                    public_key_use: key.public_key_use,
+                    crv: key.curve,
+                    n: key.modulus,
+                    e: key.exponent,
+                    x: key.x,
+                    y: key.y,
+                    public,
+                }
             })
             .collect(),
     }

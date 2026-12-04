@@ -28,7 +28,7 @@ try {
  let ready=false;for(let n=0;n<80;n++){if(spawnSync('docker',['exec',name,'pg_isready','-h','127.0.0.1','-U','postgres'],{stdio:'ignore'}).status===0){ready=true;break;}await delay(250);}assert.ok(ready,'Postgres ready');
  const pgPort=command('docker',['port',name,'5432/tcp']).split(':').at(-1);
  const key=join(dir,'key.der');command('openssl',['genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:3072','-out',join(dir,'key.pem')]);command('openssl',['pkcs8','-topk8','-nocrypt','-in',join(dir,'key.pem'),'-outform','DER','-out',key]);command('chmod',['600',key]);
- env={...process.env,TENANT_HOST_PG_URI:`postgres://postgres:${password}@127.0.0.1:${pgPort}/postgres`,TENANT_HOST_PG_SCHEMA:'a05_identity',TENANT_HOST_BUSINESS_SCHEMA:'a05_reports',TENANT_HOST_BIND_ADDR:`127.0.0.1:${port}`,TENANT_HOST_BROWSER_ORIGIN:base,TENANT_HOST_SIGNING_KEY_FILE:key,TENANT_HOST_MANAGEMENT:'true'};
+ env={...process.env,TENANT_HOST_PG_URI:`postgres://postgres:${password}@127.0.0.1:${pgPort}/postgres`,TENANT_HOST_PG_SCHEMA:'a05_identity',TENANT_HOST_BUSINESS_SCHEMA:'a05_reports',TENANT_HOST_BIND_ADDR:`127.0.0.1:${port}`,TENANT_HOST_BROWSER_ORIGIN:base,TENANT_HOST_SIGNING_KEY_FILE:key,TENANT_HOST_SIGNING_ALGORITHM:'RS256',TENANT_HOST_MANAGEMENT:'true'};
  sql('create schema a05_foreign; create schema a05_taken;');
  const rejectCli=(action,patch)=>{const r=spawnSync(join(root,'target/debug/embedded-idp-tenant-host'),[action],{env:{...env,...patch},encoding:'utf8'});assert.notEqual(r.status,0);};
  rejectCli('db-init',{TENANT_HOST_BUSINESS_SCHEMA:'a05_foreign'});

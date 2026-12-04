@@ -27,7 +27,7 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
             platform_token,
             None,
             Some(json!({
-                "tenant_id":tenant,"name":tenant,"allow_registration":false,
+                "tenant_id":tenant,"name":tenant,"allow_registration":tenant == A,
                 "administrator":{"kind":"new","email":email,"password":ADMIN_PASSWORD}
             })),
             201,
@@ -79,9 +79,10 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
     let mut config: Value =
         serde_json::from_slice(&fs::read(db.dir.join("explicit.json")).unwrap()).unwrap();
     config["management"]["tenant_policy"] = json!({"kind":"choose"});
+    config["runtime"]["email"] = json!({"mode":"log"});
     config["business_entries"] = json!([
-        {"login_entry": A, "client_id": A, "tenant_policy":{"kind":"fixed","tenant_id":A},"mount_prefix":"/product-a"},
-        {"login_entry": B, "client_id": B, "tenant_policy":{"kind":"fixed","tenant_id":B},"mount_prefix":"/product-b"}
+        {"login_entry": A, "client_id": A, "tenant_policy":{"kind":"fixed","tenant_id":A},"mount_prefix":"/product-a","registration_enabled":true},
+        {"login_entry": B, "client_id": B, "tenant_policy":{"kind":"fixed","tenant_id":B},"mount_prefix":"/product-b","registration_enabled":true}
     ]);
     let host = db.start_command(port, &mut db.explicit_command_from_config(config));
     let admin_login = |email: &str, tenant: &str| {
@@ -109,6 +110,63 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
     assert_eq!(detail_b["account_id"], id);
     assert_eq!(detail_a["membership"]["tenant_id"], A);
     assert_eq!(detail_b["membership"]["tenant_id"], B);
+
+    // Keep the registration router mounted on both entries so the test proves
+    // the tenant policy is enforced, rather than merely seeing a missing route.
+    let signup_email = "signup@example.test";
+    let signup =
+        |tenant, email| json!({"tenant_id":tenant,"email":email,"password":"Fixture-Signup123"});
+    let closed = host.json(
+        "POST",
+        "/product-b/auth/register",
+        None,
+        None,
+        Some(signup(B, signup_email)),
+        403,
+    );
+    assert_eq!(closed["code"], "registration_disabled");
+    // Read the fixture DB to rule out a hidden account creation on denial.
+    let account_count: i64 = db
+        .adapter
+        .connect()
+        .unwrap()
+        .query_one(
+            &format!(
+                "select count(*) from {}.accounts where email=$1",
+                db.adapter.schema_name()
+            ),
+            &[&signup_email],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(account_count, 0);
+    let pending = host.json(
+        "POST",
+        "/product-a/auth/register",
+        None,
+        None,
+        Some(signup(A, signup_email)),
+        202,
+    );
+    assert_eq!(pending["account_status"], "pending_verification");
+    assert_eq!(pending["tenant_id"], A);
+    assert!(pending.get("verification_code").is_none());
+    let pending_id = pending["account_id"].as_str().unwrap();
+    let pending_path = format!("/api/admin/accounts/{pending_id}");
+    host.json("GET", &pending_path, access_b, None, None, 404);
+    host.json(
+        "POST",
+        "/product-a/auth/register",
+        None,
+        None,
+        Some(signup(A, ADMIN_B)),
+        409,
+    );
+    let b_owner_path = format!(
+        "/api/admin/accounts/{}",
+        admin_b["session"]["account_id"].as_str().unwrap()
+    );
+    host.json("GET", &b_owner_path, access_a, None, None, 404);
 
     // Identical permission keys are independent. Only product A grants the role.
     let permission = "/api/admin/access/permissions";

@@ -1,3 +1,4 @@
+import type { DeviceProofAlgorithm } from "./device-registration-client";
 import type { IdentityTransport } from "./client";
 
 export interface ScanTarget {
@@ -21,7 +22,7 @@ export interface ScanBundle {
 export interface ScanSignInput {
   target: ScanTarget; action: ScanAction; purpose: string; external_path: string; body: string; challenge: string; signed_at: number;
 }
-export interface ScanSigner { signRequest(input: ScanSignInput): Promise<{ key_id: string; signature: string }> }
+export interface ScanSigner { readonly algorithm?: DeviceProofAlgorithm; signRequest(input: ScanSignInput): Promise<{ key_id: string; signature: string }> }
 export class ScanError extends Error {
   constructor(public readonly code: string, public readonly status?: number) { super(code); this.name = "ScanError"; }
 }
@@ -137,7 +138,10 @@ export async function scanRequest(target: ScanTarget, signer: ScanSigner, transp
   const signed_at = Math.floor(Date.now() / 1000);
   const proof = await signer.signRequest({ target, action, purpose: purposes[action], external_path, body: raw, challenge: challenge.challenge, signed_at });
   check();
-  if (!proof || !b32(proof.key_id) || !b64(proof.signature) || challenge.expires_at_unix_secs <= Date.now() / 1000) throw new ScanError("invalid_signature");
+  const algorithm = signer.algorithm === undefined ? "Ed25519" : signer.algorithm;
+  const validSignature = algorithm === "Ed25519" ? b64(proof?.signature) :
+    algorithm === "ML-DSA-44" && typeof proof?.signature === "string" && /^[A-Za-z0-9_-]{3226}[AEIMQUYcgkosw048]$/.test(proof.signature);
+  if (!proof || !b32(proof.key_id) || !validSignature || challenge.expires_at_unix_secs <= Date.now() / 1000) throw new ScanError("invalid_signature");
   return request(path, raw, { "x-device-id": target.device_id, "x-device-key-id": proof.key_id, "x-device-challenge": challenge.challenge,
     "x-device-signature": proof.signature, "x-device-signed-at": String(signed_at) });
 }
