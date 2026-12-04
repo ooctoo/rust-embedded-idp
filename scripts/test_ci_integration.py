@@ -211,6 +211,23 @@ class IntegrationRunnerTests(unittest.TestCase):
                 self.assertEqual(config["IDP_DUAL_MANAGEMENT_BROWSER"], "1")
                 self.assertEqual(config["IDP_EMBEDDED_MEMBERS_DEMO_DIR"], str(self.root / "package-host"))
 
+    def test_live_failure_diagnostics_keep_only_failed_test_names_and_repo_locations(self):
+        sample = """thread 'fixture::expected_panic' (50) panicked at crates/embedded-idp-app/tests/live_reference_host.rs:25:8:
+    secret_string
+thread 'fixture::broken' (51) panicked at crates/embedded-idp-app/tests/reference_host/password_http.rs:43:9:
+connection_uri=private
+failures:
+
+    fixture::broken
+    another_failure
+
+test result: FAILED. 4 passed; 2 failed; 0 ignored;
+"""
+        self.assertEqual(ci.Runner.parse_live_failure_diagnostics(sample), [
+            {"test": "fixture::broken", "source": "crates/embedded-idp-app/tests/reference_host/password_http.rs:43:9"},
+            {"test": "another_failure"},
+        ])
+
     def test_browser_failure_diagnostics_keep_only_known_markers_and_source_locations(self):
         runner = ci.Runner(self.output, self.root / "playwright.mjs")
         runner.temp_dir = self.root

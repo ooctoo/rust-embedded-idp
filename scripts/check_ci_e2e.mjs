@@ -139,7 +139,15 @@ try {
     await checked('E01.login_restore_logout', async () => {
       await signIn(t, 'admin@example.test', fixture.password); const before = await session(t);
       await t.page.reload(); await t.page.locator('.management-shell').waitFor(); assert.equal((await session(t)).session_id, before.session_id);
-      const old = t.bearer(); await button(t.page, '退出登录').click(); await t.page.getByLabel('邮箱', { exact: true }).waitFor();
+      const old = t.bearer();
+      assert.ok(old?.startsWith('Bearer '));
+      const endpoint = t.host.origin + t.host.mount + '/admin/auth/browser/logout';
+      // The client clears the page before the network operation completes.
+      // Wait for the real revocation response before probing the old token.
+      const logoutResponse = t.page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'POST');
+      await button(t.page, '退出登录').click();
+      assert.equal((await logoutResponse).status(), 204);
+      await t.page.getByLabel('邮箱', { exact: true }).waitFor();
       const response = await t.page.request.get(t.host.origin + t.host.mount + '/admin/auth/session', { headers: { authorization: old } });
       assert.equal(response.status(), 401);
     });

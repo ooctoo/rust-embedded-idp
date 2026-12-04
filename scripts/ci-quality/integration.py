@@ -80,6 +80,7 @@ class Runner:
         self.source_sha: str | None = None
         self.runtime: dict[str, str | bool] = {}
         self.test_summaries: list[dict] = []
+        self.live_failure_diagnostics: list[dict] = []
         self.cleaning_up = False
         self.command_groups_confirmed = True
         self.command_env = {**os.environ, "CARGO_TERM_COLOR": "never"}
@@ -348,6 +349,21 @@ class Runner:
             })
         return summaries
 
+    @staticmethod
+    def parse_live_failure_diagnostics(output: str) -> list[dict]:
+        # Rust's final failures list comes after the panic details; export
+        # only test identifiers and source positions, not assertion payloads.
+        sections = re.findall(r"^failures:\n\n((?: {4}[a-zA-Z0-9_:]+\n)+)", output, re.MULTILINE)
+        failure_names = [line.strip() for section in sections for line in section.splitlines()]
+        panics = re.findall(
+            r"^thread '((?:[a-z][a-zA-Z0-9_]*::)*[a-z][a-zA-Z0-9_]*)' "
+            r"\(\d+\) panicked at (crates/embedded-idp-[a-z-]+/tests/[a-zA-Z0-9_/-]+\.rs:[1-9]\d{0,4}:[1-9]\d{0,3}):$",
+            output, re.MULTILINE,
+        )
+        sources = dict(panics)
+        return [{"test": name, **({"source": sources[name]} if name in sources else {})}
+                for name in list(dict.fromkeys(failure_names))[:30]]
+
     def run_multi_tenant_browser(self) -> None:
         self.phase = "multi_tenant_browser"
         self.browser_status = "failed"
@@ -419,6 +435,7 @@ class Runner:
                     )
                     self.test_summaries = self.parse_test_summaries(test_output)
                     if code != 0:
+                        self.live_failure_diagnostics = self.parse_live_failure_diagnostics(test_output)
                         self.fail(f"existing live Postgres checks failed (exit {code})")
                         self.run_command("private-postgres-failure-diagnostic",
                                          ["docker", "logs", "--tail", "150", self.container], timeout=15)
@@ -476,6 +493,7 @@ class Runner:
             "sourceSha": self.source_sha,
             "runtime": self.runtime,
             "testTargets": self.test_summaries,
+            "liveFailureDiagnostics": self.live_failure_diagnostics,
             "multiTenantBrowser": self.browser_status,
             "multiTenantBrowserDiagnostics": self.browser_diagnostics,
             "checks": self.command_records,
