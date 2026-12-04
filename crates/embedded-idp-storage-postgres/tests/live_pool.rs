@@ -107,7 +107,9 @@ fn failed_legacy_cutover_releases_transaction_and_advisory_locks() {
 #[ignore = "requires EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
 fn generic_transport_preserves_stricter_host_readonly_probe_limits() {
     let mut config = adapter("embedded_idp_pool_test".into()).config().clone();
-    config.connection.connection_uri.push_str("&options=-c%20default_transaction_read_only%3Don%20-c%20statement_timeout%3D1000%20-c%20lock_timeout%3D500");
+    let uri = &mut config.connection.connection_uri;
+    uri.push(if uri.contains('?') { '&' } else { '?' });
+    uri.push_str("options=-c%20default_transaction_read_only%3Don%20-c%20statement_timeout%3D1000%20-c%20lock_timeout%3D500");
     let adapter = PostgresStorageAdapter::new(config).unwrap();
     let mut client = adapter.connect().unwrap();
     let protected: bool = client.query_one(
