@@ -5968,3 +5968,6 @@ mod password_http;
 
 #[path = "reference_host/security_runtime.rs"]
 mod security_runtime;
+
+#[path = "reference_host/multi_tenant_management.rs"]
+mod multi_tenant_management;
