@@ -13,6 +13,7 @@ pub struct Config {
     pub business_uri: String,
     pub business_schema: String,
     pub signing_key_file: String,
+    pub signing_algorithm: embedded_idp_security::JwtSigningAlgorithm,
     pub management_enabled: bool,
     auth: AuthConfig,
 }
@@ -91,6 +92,15 @@ impl Config {
             business_schema,
             management_enabled,
             auth,
+            signing_algorithm: match std::env::var("TENANT_HOST_SIGNING_ALGORITHM") {
+                Ok(value) => value
+                    .parse()
+                    .map_err(|_| "invalid TENANT_HOST_SIGNING_ALGORITHM")?,
+                Err(std::env::VarError::NotPresent) => {
+                    embedded_idp_security::JwtSigningAlgorithm::default()
+                }
+                Err(_) => return Err("invalid TENANT_HOST_SIGNING_ALGORITHM".into()),
+            },
             signing_key_file: value(
                 "TENANT_HOST_SIGNING_KEY_FILE",
                 "examples/tenant-host/.local/signing-key.der",

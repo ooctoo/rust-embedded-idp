@@ -18,7 +18,7 @@ use std::{fs, sync::Arc};
 
 pub(crate) type BusinessAuth = CoreTenantAuthenticationService<
     PostgresAccessStore,
-    Rs256JwtService,
+    JwtService,
     SecureRefreshTokenGenerator,
     Sha256RefreshTokenDigester,
     SystemClock,
@@ -26,13 +26,13 @@ pub(crate) type BusinessAuth = CoreTenantAuthenticationService<
 >;
 pub(crate) type ManagementAuth = CoreManagementAuthenticationService<
     PostgresAccessStore,
-    Rs256JwtService,
+    JwtService,
     SecureRefreshTokenGenerator,
     Sha256RefreshTokenDigester,
     SystemClock,
     UuidV7IdGenerator,
 >;
-pub(crate) fn load_key(config: &Config) -> Result<RsaSigningKeyConfig, String> {
+pub(crate) fn load_key(config: &Config) -> Result<JwtSigningKey, String> {
     let meta =
         fs::metadata(&config.signing_key_file).map_err(|_| "signing key missing; run key-init")?;
     if !meta.is_file() || meta.len() > 65536 {
@@ -45,17 +45,18 @@ pub(crate) fn load_key(config: &Config) -> Result<RsaSigningKeyConfig, String> {
             return Err("signing key must be owner-only".into());
         }
     }
-    RsaSigningKeyConfig::from_private_key_der(
+    JwtSigningKey::from_bytes(
+        config.signing_algorithm,
         fs::read(&config.signing_key_file).map_err(|_| "cannot read key")?,
     )
-    .map_err(|_| "invalid RSA PKCS8 key".into())
+    .map_err(|_| "invalid selected signing key".into())
 }
 fn tokens(
     config: &Config,
-    key: &RsaSigningKeyConfig,
+    key: &JwtSigningKey,
     entry: &str,
     management: bool,
-) -> Result<Rs256JwtService, String> {
+) -> Result<JwtService, String> {
     let auth = config.auth();
     let jwt = ProductionJwtConfig {
         issuer: config.issuer.clone(),
@@ -65,17 +66,21 @@ fn tokens(
         refresh_token_ttl_secs: auth.refresh_token_ttl_secs,
         clock_skew_secs: 0,
     };
-    (if management {
-        Rs256JwtService::new_management(jwt, key.clone(), vec![])
-    } else {
-        Rs256JwtService::new(jwt, key.clone(), vec![])
-    })
+    JwtService::from_signing_key(
+        jwt,
+        key.clone(),
+        if management {
+            AccessTokenPurpose::Management
+        } else {
+            AccessTokenPurpose::Business
+        },
+    )
     .map_err(|_| "invalid token configuration".into())
 }
 fn business_auth(
     config: &Config,
     store: &PostgresAccessStore,
-    key: &RsaSigningKeyConfig,
+    key: &JwtSigningKey,
     entry: &str,
 ) -> Result<BusinessAuth, String> {
     let policy = if entry == "fixed" {
@@ -106,7 +111,7 @@ fn business_auth(
 pub(crate) fn management_auth(
     config: &Config,
     store: &PostgresAccessStore,
-    key: &RsaSigningKeyConfig,
+    key: &JwtSigningKey,
 ) -> Result<ManagementAuth, String> {
     CoreManagementAuthenticationService::new(
         TenancyMode::Enabled,

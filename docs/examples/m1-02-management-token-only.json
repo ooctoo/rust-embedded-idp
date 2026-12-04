@@ -4,7 +4,7 @@
     "tenancy_mode": "enabled",
     "bind_addr": "127.0.0.1:9100",
     "issuer": "https://idp.example.test",
-    "signing_key_file": "secrets/signing-key.der",
+    "signing_key_file": "secrets/signing-key.seed",
     "postgres": {
       "connection": {
         "uri_ref": { "env": "IDP_DATABASE_URI" },

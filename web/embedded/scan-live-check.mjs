@@ -12,7 +12,7 @@ const privateKey = createPrivateKey({key: Buffer.concat([Buffer.from('302e020100
 const {crv,kty,x} = createPublicKey(privateKey).export({format:'jwk'});
 const key_id = createHash('sha256').update(JSON.stringify({crv,kty,x})).digest('base64url');
 const target = {baseUrl:base,tenant_id:'0',client_id:'scan-one',entry_id:'scan-one',device_id:'41414141-4141-4141-8141-414141414141',audience:'scan-one-scan',verification_uri:base+'/auth/browser/device-scan/ui'};
-const signer = { async signRequest(input) { return {key_id,signature:sign(null,await buildDeviceScanProofBytes({...input,key_id}),privateKey).toString('base64url')}; } };
+const signer = { algorithm: "Ed25519", async signRequest(input) { return {key_id,signature:sign(null,await buildDeviceScanProofBytes({...input,key_id}),privateKey).toString('base64url')}; } };
 let cookie, expected_session;
 async function browser(action, body) {
   const response = await fetch(base+'/auth/browser/'+action, {method:'POST',headers:{'Content-Type':'application/json',Origin:new URL(base).origin,'X-Embedded-Idp-Browser':'1',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(body)});

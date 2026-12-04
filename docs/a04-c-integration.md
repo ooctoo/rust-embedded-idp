@@ -1,5 +1,9 @@
 # A04-C 宿主接入：双签轮换
 
+> The classical algorithms in these integration notes describe the historical or
+> explicit-legacy profile. For current reference defaults and key formats,
+> see [post-quantum signatures](post-quantum-signatures.md).
+
 对应[技术设计](a04-c-technical-design.md)、[实施方案](a04-c-implementation-plan.md)和[局部记录](a04-c-implementation-result.md)。主入口导出DeviceKeyRotationClient、DeviceKeyRotation、规范字节builder及宿主接口类型。
 
 ## 接线

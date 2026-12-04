@@ -143,8 +143,15 @@ impl DeviceProofPresentation {
         decode_fixed::<32>(&self.key_id, 43).map_err(|_| SecurityContractError::InvalidKeyId)?;
         decode_fixed::<32>(&self.challenge, 43)
             .map_err(|_| SecurityContractError::InvalidChallenge)?;
-        decode_fixed::<64>(&self.signature, 86)
-            .map_err(|_| SecurityContractError::InvalidSignature)?;
+        match self.signature.len() {
+            86 => {
+                decode_device_signature(&self.signature)?;
+            }
+            3227 => {
+                decode_fixed::<2420>(&self.signature, 3227)?;
+            }
+            _ => return Err(SecurityContractError::InvalidSignature),
+        }
         self.signed_at
             .duration_since(UNIX_EPOCH)
             .map_err(|_| SecurityContractError::InvalidSignedAt)?;
@@ -203,7 +210,77 @@ pub struct ValidatedDevicePublicJwk {
     pub canonical_public_jwk: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceProofSignatureAlgorithm {
+    MlDsa44,
+    Ed25519,
+}
+
+impl DeviceProofSignatureAlgorithm {
+    pub fn storage_name(self) -> &'static str {
+        match self {
+            Self::MlDsa44 => "ml-dsa-44",
+            Self::Ed25519 => "ed25519",
+        }
+    }
+
+    pub fn from_storage_name(s: &str) -> Option<Self> {
+        match s {
+            "ml-dsa-44" => Some(Self::MlDsa44),
+            "ed25519" => Some(Self::Ed25519),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceProofPublicKey {
+    MlDsa44(Box<[u8; 1312]>),
+    Ed25519([u8; 32]),
+}
+
+impl DeviceProofPublicKey {
+    pub fn algorithm(&self) -> DeviceProofSignatureAlgorithm {
+        match self {
+            Self::MlDsa44(_) => DeviceProofSignatureAlgorithm::MlDsa44,
+            Self::Ed25519(_) => DeviceProofSignatureAlgorithm::Ed25519,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedProofPublicJwk {
+    pub key_id: String,
+    pub public_key: DeviceProofPublicKey,
+    pub canonical_public_jwk: String,
+}
+
 pub trait DeviceSignatureVerifier {
+    fn verify_proof(
+        &self,
+        key: &DeviceProofPublicKey,
+        message: &[u8],
+        signature: &str,
+    ) -> Result<(), SecurityContractError> {
+        match key {
+            DeviceProofPublicKey::Ed25519(key) => {
+                self.verify_ed25519(key, message, &decode_device_signature(signature)?)
+            }
+            DeviceProofPublicKey::MlDsa44(key) => {
+                self.verify_ml_dsa_44(key, message, &decode_fixed::<2420>(signature, 3227)?)
+            }
+        }
+    }
+
+    fn verify_ml_dsa_44(
+        &self,
+        _: &[u8; 1312],
+        _: &[u8],
+        _: &[u8; 2420],
+    ) -> Result<(), SecurityContractError> {
+        Err(SecurityContractError::InvalidSignature)
+    }
+
     fn verify_ed25519(
         &self,
         public_key: &[u8; 32],
@@ -220,6 +297,20 @@ pub trait DevicePublicJwkParser {
 }
 
 pub trait DevicePublicJwkValidator {
+    /// Legacy adapters have an explicit Ed25519 type. New adapters override this
+    /// method with their configured algorithm, never with a wire fallback.
+    fn validate_proof_public_jwk(
+        &self,
+        jwk: &str,
+    ) -> Result<ValidatedProofPublicJwk, SecurityContractError> {
+        let key = self.validate_ed25519_public_jwk(jwk)?;
+        Ok(ValidatedProofPublicJwk {
+            key_id: key.key_id,
+            public_key: DeviceProofPublicKey::Ed25519(key.public_key),
+            canonical_public_jwk: key.canonical_public_jwk,
+        })
+    }
+
     fn validate_ed25519_public_jwk(
         &self,
         public_jwk: &str,

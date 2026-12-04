@@ -1,17 +1,17 @@
 # Host Integration v1
 
-> The 2.0 authorization contract is documented in [business-scoped authorization and business administrators](business-domain-authorization-design-v1.md). The current 3.0.0 integration baseline adds the tenant_v6 device lifecycle and two-way scan-login contracts. Management selects a tenant; same-tenant lists use an optional business filter, while creation, detail and mutation requests carry or derive the exact business. Old requests without the exact business header and old affected cursors must be updated. Existing person-bound authentication and device-proof wire formats remain unchanged.
+> The 2.0 authorization contract is documented in [business-scoped authorization and business administrators](business-domain-authorization-design-v1.md). The 3.0.0 milestone introduced the tenant_v6 device lifecycle and two-way scan-login contracts, which remain the 3.1.0 default. Management selects a tenant; same-tenant lists use an optional business filter, while creation, detail and mutation requests carry or derive the exact business. Old requests without the exact business header and old affected cursors must be updated. Existing person-bound authentication and device-proof wire formats remain unchanged.
 
 > 浏览器 Cookie 接入的新增契约见[浏览器会话设计](browser-session-design.md)。原显式令牌与设备证明接口继续适用；本期不支持跨标签页同时使用不同业务租户。
 
-> 当前参考服务使用 `tenant_v6`。设备身份接口及从 `tenant_v3` 到 `tenant_v4` 的显式迁移见[设备生命周期设计](device-identity-lifecycle-design-v1.md)和[实施计划](device-identity-lifecycle-implementation-plan.md)；扫码登录及 `tenant_v4/v5 → tenant_v6` 升级见[扫码登录设计](device-scan-login-design-v1.md)和[升级手册](device-scan-login-upgrade.md)。下文按历史阶段保留的 `tenant_v3`/`tenant_v4` 描述不代表当前参考服务可连接旧结构。
+> 3.1.0 参考服务默认使用 `tenant_v6`、RS256 与 Ed25519。[显式启用 ML-DSA-44](post-quantum-signatures.md) 时，仅更换 JWT 算法无需升级 schema；更换设备证明算法须新建 `tenant_v7`。设备身份接口及从 `tenant_v3` 到 `tenant_v4` 的显式迁移见[设备生命周期设计](device-identity-lifecycle-design-v1.md)和[实施计划](device-identity-lifecycle-implementation-plan.md)；扫码登录及 `tenant_v4/v5 → tenant_v6` 升级见[扫码登录设计](device-scan-login-design-v1.md)和[升级手册](device-scan-login-upgrade.md)。下文按历史阶段保留的 `tenant_v3`/`tenant_v4` 描述不代表当前参考服务可连接旧结构。
 
 ## Current reference-host composition
 
 The reference host now uses tenant-aware services in both modes. See
 [the runnable composition](../crates/embedded-idp-app/src/bootstrap.rs) and
 [setup/configuration](standalone-app-v1.md). It mounts the dedicated management
-router under `/api`, authenticates with separate RS256 management credentials,
+router under `/api`, authenticates with separate management JWTs (RS256 by default),
 serves `web/dist/management`, and merges tenant registration, device-aware auth,
 self-service devices and OIDC routers at their module-local roots. It publishes
 real public JWKS. Development subject headers and API keys are no longer mounted.
@@ -639,10 +639,11 @@ supplying a tenant to a byte builder alone.
 
 `access::CoreTenantDeviceProofService` now connects V2 proof verification to
 `tenant_v4` PostgreSQL authority. Construct it with the existing independent
-`PostgresAccessStore`, `TenantDeviceProofConfig`, `Ed25519PublicJwkParser`,
-`RingEd25519Verifier`, `SecureDeviceChallengeGenerator`, clock and ID generator.
+`PostgresAccessStore`, `TenantDeviceProofConfig`, `DeviceProofCrypto::default()`
+(as both parser and verifier), `SecureDeviceChallengeGenerator`, clock and ID generator.
+The default is Ed25519. Pass `DeviceProofCrypto::MlDsa44` explicitly for a PQ-enabled schema.
 The typed configuration fixes the client, allowed purposes, challenge lifetime and
-clock skew. No additional database connection or runtime crypto dependency is introduced.
+clock skew. The device proof service shares the configured storage pool.
 
 `issue_challenge(tenant_id, device_id, purpose)` accepts an explicit business domain
 (`0` only in Disabled). It verifies current tenant/client and device eligibility.
@@ -667,7 +668,8 @@ both share the mode/bootstrap checks and pool. Lock order is state → tenant �
 → device → key → binding → challenge. Every device/key/binding/challenge lookup and
 nonce update includes tenant; the device and key must also agree on their IDs, key
 version and current-key pointer. JWK validation checks the thumbprint against the
-stored key ID before Ed25519 verification. Server time is read after blocking locks.
+stored key ID before signature verification under the configured policy. Server time
+is read after blocking locks.
 Signature failure, inactive authority, expiry or storage failure leaves the nonce
 unconsumed. Conditional consumption and commit permit only one concurrent success.
 
@@ -1848,7 +1850,7 @@ Hosts must not inject the context before authentication. A successful login is
 not proof of administrator authority: existing admin services recheck permissions
 and current actor state in each management transaction.
 
-Both session persistence and token validation bind the purpose. RS256 management
+Both session persistence and token validation bind the purpose. Management
 access tokens use `token_use=management_access`; business services accept `access`
 only, even when signing keys are shared. `auth_sessions.purpose` is constrained to
 business/management (default business), and PostgreSQL admin checks require a

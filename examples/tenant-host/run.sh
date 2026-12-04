@@ -45,7 +45,12 @@ case "${ACTION}" in
     mkdir -p "$(dirname "${key_path}")"
     temp_key="$(mktemp "${key_path}.tmp.XXXXXX")"
     trap 'rm -f -- "${temp_key}"' EXIT
-    openssl genrsa 3072 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -outform DER -out "${temp_key}"
+    algorithm="${TENANT_HOST_SIGNING_ALGORITHM-RS256}"
+    case "${algorithm}" in
+      ML-DSA-44) openssl rand -out "${temp_key}" 32 ;;
+      RS256) openssl genrsa 3072 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -outform DER -out "${temp_key}" ;;
+      *) echo "invalid signing algorithm" >&2; exit 1 ;;
+    esac
     chmod 600 "${temp_key}"
     ln "${temp_key}" "${key_path}"
     rm -f -- "${temp_key}"

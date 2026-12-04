@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    build_device_key_rotation_proof_bytes, build_device_registration_proof_bytes,
-    decode_device_signature, SecretString, DEVICE_KEY_ROTATION_PURPOSE,
+    build_device_key_rotation_proof_bytes, build_device_registration_proof_bytes, SecretString,
+    DEVICE_KEY_ROTATION_PURPOSE,
 };
 
 /// Constructed by the host from authenticated admission state, never from JSON.
@@ -156,7 +156,7 @@ where
         }
         let proposed = self
             .jwk_parser
-            .validate_ed25519_public_jwk(&command.public_jwk)
+            .validate_proof_public_jwk(&command.public_jwk)
             .map_err(|_| AccessError::InvalidInput("public_jwk"))?;
         admission.authorize(
             tenant,
@@ -320,11 +320,9 @@ where
         )?;
         let proposed = self
             .jwk_parser
-            .validate_ed25519_public_jwk(&command.public_jwk)
+            .validate_proof_public_jwk(&command.public_jwk)
             .map_err(|_| invalid_proof())?;
         let digest = digest_device_challenge(command.challenge.expose_secret())
-            .map_err(|_| invalid_proof())?;
-        let signature = decode_device_signature(command.signature.expose_secret())
             .map_err(|_| invalid_proof())?;
         let canonical = build_device_registration_proof_bytes(
             &command.tenant_id,
@@ -362,7 +360,11 @@ where
                 return Err(invalid_proof());
             }
             self.verifier
-                .verify_ed25519(&proposed.public_key, &canonical, &signature)
+                .verify_proof(
+                    &proposed.public_key,
+                    &canonical,
+                    command.signature.expose_secret(),
+                )
                 .map_err(|_| invalid_proof())?;
             require_challenge(
                 &challenge,
@@ -404,16 +406,10 @@ where
         )?;
         let proposed = self
             .jwk_parser
-            .validate_ed25519_public_jwk(&command.proposed_public_jwk)
+            .validate_proof_public_jwk(&command.proposed_public_jwk)
             .map_err(|_| invalid_proof())?;
         let digest = digest_device_challenge(command.challenge.expose_secret())
             .map_err(|_| invalid_proof())?;
-        let current_signature =
-            decode_device_signature(command.current_key_signature.expose_secret())
-                .map_err(|_| invalid_proof())?;
-        let proposed_signature =
-            decode_device_signature(command.proposed_key_signature.expose_secret())
-                .map_err(|_| invalid_proof())?;
         self.store.auth_transaction(self.mode, |tx| {
             let session = self.lock_actor(tx, &command.actor)?;
             let device = tx
@@ -467,16 +463,24 @@ where
             .map_err(|_| invalid_proof())?;
             let old = self
                 .jwk_parser
-                .validate_ed25519_public_jwk(&current.public_jwk)
+                .validate_proof_public_jwk(&current.public_jwk)
                 .map_err(|_| invalid_proof())?;
             if old.key_id != current.key_id {
                 return Err(invalid_proof());
             }
             self.verifier
-                .verify_ed25519(&old.public_key, &canonical, &current_signature)
+                .verify_proof(
+                    &old.public_key,
+                    &canonical,
+                    command.current_key_signature.expose_secret(),
+                )
                 .map_err(|_| invalid_proof())?;
             self.verifier
-                .verify_ed25519(&proposed.public_key, &canonical, &proposed_signature)
+                .verify_proof(
+                    &proposed.public_key,
+                    &canonical,
+                    command.proposed_key_signature.expose_secret(),
+                )
                 .map_err(|_| invalid_proof())?;
             if device.status != DeviceStatus::Active
                 || current.status != DeviceProofKeyStatus::Active

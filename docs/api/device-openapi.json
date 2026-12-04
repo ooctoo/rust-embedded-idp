@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "3.0.0"
+    "version": "3.1.0"
   },
   "servers": [
     {
@@ -1771,7 +1771,7 @@
     },
     "/devices/rotate-key": {
       "post": {
-        "description": "Requires the current authenticated subject and an active device binding, plus Ed25519 signatures from both the current and proposed keys over the same DEVICE-KEY-ROTATION-V2 bytes. expected_key_id and expected_key_version are compare-and-swap preconditions; the service verifies the one-time device_key_rotation challenge, retires the old key, activates the new key, and appends audit atomically. This operation has no idempotency key or receipt; retrying the old challenge/signatures fails. After an unknown response, read the current device pointer and both relevant key metadata under the same active binding. A challenge response does not prove its nonce was persisted.",
+        "description": "Requires the current authenticated subject and an active device binding, plus configured-algorithm signatures from both the current and proposed keys over the same DEVICE-KEY-ROTATION-V2 bytes. expected_key_id and expected_key_version are compare-and-swap preconditions; the service verifies the one-time device_key_rotation challenge, retires the old key, activates the new key, and appends audit atomically. This operation has no idempotency key or receipt; retrying the old challenge/signatures fails. After an unknown response, read the current device pointer and both relevant key metadata under the same active binding. A challenge response does not prove its nonce was persisted.",
         "operationId": "deviceRotateKey",
         "requestBody": {
           "content": {
@@ -2662,37 +2662,74 @@
             "type": "string"
           },
           "public_jwk": {
-            "type": "object",
-            "description": "Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.",
-            "required": [
-              "kty",
-              "crv",
-              "x",
-              "kid"
-            ],
-            "properties": {
-              "crv": {
-                "type": "string",
-                "enum": [
-                  "Ed25519"
-                ]
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kty",
+                  "alg",
+                  "pub",
+                  "kid"
+                ],
+                "properties": {
+                  "alg": {
+                    "type": "string",
+                    "enum": [
+                      "ML-DSA-44"
+                    ]
+                  },
+                  "kid": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "kty": {
+                    "type": "string",
+                    "enum": [
+                      "AKP"
+                    ]
+                  },
+                  "pub": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1749}[AQgw]$"
+                  }
+                },
+                "additionalProperties": false
               },
-              "kid": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{43}$"
-              },
-              "kty": {
-                "type": "string",
-                "enum": [
-                  "OKP"
-                ]
-              },
-              "x": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{43}$"
+              {
+                "type": "object",
+                "description": "Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.",
+                "required": [
+                  "kty",
+                  "crv",
+                  "x",
+                  "kid"
+                ],
+                "properties": {
+                  "crv": {
+                    "type": "string",
+                    "enum": [
+                      "Ed25519"
+                    ]
+                  },
+                  "kid": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "kty": {
+                    "type": "string",
+                    "enum": [
+                      "OKP"
+                    ]
+                  },
+                  "x": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  }
+                },
+                "additionalProperties": false
               }
-            },
-            "additionalProperties": false
+            ],
+            "description": "Public device key. Ed25519 is the default; ML-DSA-44 is opt-in. kid is the RFC 7638/9964 SHA-256 thumbprint."
           },
           "signature": {
             "type": "string"
@@ -3070,37 +3107,74 @@
             "type": "string"
           },
           "public_jwk": {
-            "type": "object",
-            "description": "Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.",
-            "required": [
-              "kty",
-              "crv",
-              "x",
-              "kid"
-            ],
-            "properties": {
-              "crv": {
-                "type": "string",
-                "enum": [
-                  "Ed25519"
-                ]
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kty",
+                  "alg",
+                  "pub",
+                  "kid"
+                ],
+                "properties": {
+                  "alg": {
+                    "type": "string",
+                    "enum": [
+                      "ML-DSA-44"
+                    ]
+                  },
+                  "kid": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "kty": {
+                    "type": "string",
+                    "enum": [
+                      "AKP"
+                    ]
+                  },
+                  "pub": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1749}[AQgw]$"
+                  }
+                },
+                "additionalProperties": false
               },
-              "kid": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{43}$"
-              },
-              "kty": {
-                "type": "string",
-                "enum": [
-                  "OKP"
-                ]
-              },
-              "x": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{43}$"
+              {
+                "type": "object",
+                "description": "Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.",
+                "required": [
+                  "kty",
+                  "crv",
+                  "x",
+                  "kid"
+                ],
+                "properties": {
+                  "crv": {
+                    "type": "string",
+                    "enum": [
+                      "Ed25519"
+                    ]
+                  },
+                  "kid": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "kty": {
+                    "type": "string",
+                    "enum": [
+                      "OKP"
+                    ]
+                  },
+                  "x": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  }
+                },
+                "additionalProperties": false
               }
-            },
-            "additionalProperties": false
+            ],
+            "description": "Public device key. Ed25519 is the default; ML-DSA-44 is opt-in. kid is the RFC 7638/9964 SHA-256 thumbprint."
           },
           "registration_request_id": {
             "type": "string"
@@ -3394,37 +3468,74 @@
             "type": "string"
           },
           "proposed_public_jwk": {
-            "type": "object",
-            "description": "Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.",
-            "required": [
-              "kty",
-              "crv",
-              "x",
-              "kid"
-            ],
-            "properties": {
-              "crv": {
-                "type": "string",
-                "enum": [
-                  "Ed25519"
-                ]
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "kty",
+                  "alg",
+                  "pub",
+                  "kid"
+                ],
+                "properties": {
+                  "alg": {
+                    "type": "string",
+                    "enum": [
+                      "ML-DSA-44"
+                    ]
+                  },
+                  "kid": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "kty": {
+                    "type": "string",
+                    "enum": [
+                      "AKP"
+                    ]
+                  },
+                  "pub": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1749}[AQgw]$"
+                  }
+                },
+                "additionalProperties": false
               },
-              "kid": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{43}$"
-              },
-              "kty": {
-                "type": "string",
-                "enum": [
-                  "OKP"
-                ]
-              },
-              "x": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{43}$"
+              {
+                "type": "object",
+                "description": "Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.",
+                "required": [
+                  "kty",
+                  "crv",
+                  "x",
+                  "kid"
+                ],
+                "properties": {
+                  "crv": {
+                    "type": "string",
+                    "enum": [
+                      "Ed25519"
+                    ]
+                  },
+                  "kid": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  },
+                  "kty": {
+                    "type": "string",
+                    "enum": [
+                      "OKP"
+                    ]
+                  },
+                  "x": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
+                  }
+                },
+                "additionalProperties": false
               }
-            },
-            "additionalProperties": false
+            ],
+            "description": "Public device key. Ed25519 is the default; ML-DSA-44 is opt-in. kid is the RFC 7638/9964 SHA-256 thumbprint."
           }
         },
         "additionalProperties": false

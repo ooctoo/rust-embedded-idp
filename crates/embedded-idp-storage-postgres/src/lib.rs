@@ -8,7 +8,7 @@ mod transaction;
 pub use access::{
     AccessSchemaFacts, PostgresAccessAdminTransaction, PostgresAccessStore,
     PostgresTenantAuthTransaction, PostgresTenantEmailVerificationTransaction,
-    ACCESS_SCHEMA_VERSION,
+    ACCESS_PQC_SCHEMA_VERSION, ACCESS_SCHEMA_VERSION,
 };
 pub use adapter::{PgPooledConnection, PostgresStorageAdapter};
 pub use config::{

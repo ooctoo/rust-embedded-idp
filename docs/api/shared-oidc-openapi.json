@@ -3,7 +3,7 @@
   "info": {
     "title": "Shared v2 business OIDC contract",
     "description": "Host-shared OIDC surface, conditionally mounted when at least one v2 business entry enables OIDC. Does not include /auth/logout.",
-    "version": "3.0.0"
+    "version": "3.1.0"
   },
   "servers": [
     {
@@ -13,7 +13,7 @@
   "paths": {
     "/.well-known/openid-configuration": {
       "get": {
-        "description": "Mounted once when at least one v2 business entry enables OIDC. Advertises authorization_code, S256, openid/profile/email scopes, RS256, and none/basic/post token authentication. This shared v2 metadata does not advertise device endpoints.",
+        "description": "Mounted once when at least one v2 business entry enables OIDC. Advertises authorization_code, S256, openid/profile/email scopes, the configured signing algorithm (default RS256; optional ML-DSA-44), and none/basic/post token authentication. This shared v2 metadata does not advertise device endpoints.",
         "operationId": "sharedOidcDiscovery",
         "responses": {
           "200": {
@@ -294,7 +294,7 @@
     },
     "/oidc/jwks": {
       "get": {
-        "description": "RS256 public signing keys. Host response uses ETag and Cache-Control: public, max-age=300.",
+        "description": "Public signing keys for the configured suite. Host response uses ETag and Cache-Control: public, max-age=300.",
         "operationId": "sharedOidcJwks",
         "responses": {
           "200": {
@@ -696,6 +696,7 @@
             "items": {
               "type": "string",
               "enum": [
+                "ML-DSA-44",
                 "RS256"
               ]
             }
@@ -851,45 +852,87 @@
           "keys": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "kid",
-                "kty",
-                "alg",
-                "use",
-                "n",
-                "e"
-              ],
-              "properties": {
-                "alg": {
-                  "type": "string",
-                  "enum": [
-                    "RS256"
-                  ]
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "kid",
+                    "kty",
+                    "alg",
+                    "use",
+                    "n",
+                    "e"
+                  ],
+                  "properties": {
+                    "alg": {
+                      "type": "string",
+                      "enum": [
+                        "RS256"
+                      ]
+                    },
+                    "e": {
+                      "type": "string"
+                    },
+                    "kid": {
+                      "type": "string"
+                    },
+                    "kty": {
+                      "type": "string",
+                      "enum": [
+                        "RSA"
+                      ]
+                    },
+                    "n": {
+                      "type": "string"
+                    },
+                    "use": {
+                      "type": "string",
+                      "enum": [
+                        "sig"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
                 },
-                "e": {
-                  "type": "string"
-                },
-                "kid": {
-                  "type": "string"
-                },
-                "kty": {
-                  "type": "string",
-                  "enum": [
-                    "RSA"
-                  ]
-                },
-                "n": {
-                  "type": "string"
-                },
-                "use": {
-                  "type": "string",
-                  "enum": [
-                    "sig"
-                  ]
+                {
+                  "type": "object",
+                  "required": [
+                    "kid",
+                    "kty",
+                    "alg",
+                    "use",
+                    "pub"
+                  ],
+                  "properties": {
+                    "alg": {
+                      "type": "string",
+                      "enum": [
+                        "ML-DSA-44"
+                      ]
+                    },
+                    "kid": {
+                      "type": "string"
+                    },
+                    "kty": {
+                      "type": "string",
+                      "enum": [
+                        "AKP"
+                      ]
+                    },
+                    "pub": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1749}[AQgw]$"
+                    },
+                    "use": {
+                      "type": "string",
+                      "enum": [
+                        "sig"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
                 }
-              },
-              "additionalProperties": false
+              ]
             }
           }
         },

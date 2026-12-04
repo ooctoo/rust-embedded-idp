@@ -189,8 +189,20 @@ pub struct JsonWebKey {
     pub curve: Option<String>,
     pub modulus: Option<String>,
     pub exponent: Option<String>,
+    /// EC/OKP x, or the public octets for AKP (serialized as "pub").
     pub x: Option<String>,
     pub y: Option<String>,
+}
+
+impl JsonWebKey {
+    /// RFC 9964 public octets, base64url-encoded. Not an EC coordinate.
+    pub fn akp_public_key(&self) -> Option<&str> {
+        if self.key_type == "AKP" {
+            self.x.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 pub trait OidcAuthorizationService: Send + Sync {

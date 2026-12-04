@@ -74,10 +74,22 @@ try {
     const testKey = join(temp, `${mode}.signing-key.der`);
     writeFileSync(common, `${readFileSync(common, 'utf8')}\nEMBEDDED_IDP_APP_SIGNING_KEY_FILE=${testKey}\n`);
     assert.equal(run('dev_env.sh', mode, ['key-init']).status, 0);
-    assert.deepEqual(calls().map(c => c.tool), ['openssl', 'openssl']);
+    const generated = calls();
+    assert.deepEqual(generated.map(c => c.args[0]).sort(), ['genrsa', 'pkcs8']);
     assert.equal(statSync(testKey).mode & 0o777, 0o600);
     assert.notEqual(run('dev_env.sh', mode, ['key-init']).status, 0);
     assert.equal(calls().length, 0);
+    const defaultEnv = readFileSync(common, 'utf8');
+    const pqKey = join(temp, `${mode}.pq-key.seed`);
+    writeFileSync(common, defaultEnv + `\nEMBEDDED_IDP_APP_SIGNING_ALGORITHM=ML-DSA-44\nEMBEDDED_IDP_APP_SIGNING_KEY_FILE=${pqKey}\n`);
+    assert.equal(run('dev_env.sh', mode, ['key-init']).status, 0);
+    const pq = calls();
+    assert.deepEqual(pq.map(c => c.args[0]), ['rand']);
+    assert.equal(pq[0].args.at(-1), '32');
+    writeFileSync(common, defaultEnv + '\nEMBEDDED_IDP_APP_SIGNING_ALGORITHM=none\n');
+    assert.notEqual(run('dev_env.sh', mode, ['key-init']).status, 0);
+    assert.equal(calls().length, 0);
+    writeFileSync(common, defaultEnv);
     // A mode override must win over the common setting, including quoted values.
     writeFileSync(file, original + '\nEMBEDDED_IDP_APP_EMAIL_DELIVERY_MODE=smtp\n');
     const jobs = [

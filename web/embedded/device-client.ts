@@ -97,7 +97,7 @@ function deviceFrom(value: unknown, current: IdentitySession): SubjectDevice {
 function keyFrom(value: unknown, current: IdentitySession, deviceId: string, keyId: string): DeviceKeyMetadata {
   const item = deviceObject(value);
   if (item.tenant_id !== current.tenant_id || item.device_id !== deviceId || item.key_id !== keyId ||
-      item.algorithm !== "ed25519" ||
+      (item.algorithm !== "ed25519" && item.algorithm !== "ml-dsa-44") ||
       !validDeviceVersion(item.version) || !["active", "retired"].includes(String(item.status)) ||
       !validDeviceTimestamp(item.registered_at_unix_secs) || !nullableDeviceValue(item.retired_at_unix_secs, validDeviceTimestamp)) throw invalidDeviceResponse();
   return { tenant_id: item.tenant_id, device_id: item.device_id, key_id: item.key_id,

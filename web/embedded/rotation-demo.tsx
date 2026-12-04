@@ -100,7 +100,7 @@ async function createClient() {
   const identity = new EmbeddedIdentityClient("/fixture", transport);
   await identity.loadCapabilities(); await identity.login("fixture@example.test", "fixture-password");
   const devices = new EmbeddedDeviceClient(identity);
-  return new DeviceKeyRotationClient({ devices, target, signer, store });
+  return new DeviceKeyRotationClient({ algorithm: "Ed25519", devices, target, signer, store });
 }
 const root = createRoot(document.getElementById("root")!);
 function App() {
@@ -136,7 +136,7 @@ async function createClientForAnotherOwner() {
     } return response;
   });
   await identity.loadCapabilities(); await identity.login("other@example.test", "fixture-password");
-  return new DeviceKeyRotationClient({ devices: new EmbeddedDeviceClient(identity), target, signer, store });
+  return new DeviceKeyRotationClient({ algorithm: "Ed25519", devices: new EmbeddedDeviceClient(identity), target, signer, store });
 }
 const initial = crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]).then(async pair => {
   oldPrivate = pair.privateKey; activePrivate = pair.privateKey; oldPublicKey = pair.publicKey; oldPublic = await crypto.subtle.exportKey("jwk", pair.publicKey); currentKeyId = await keyId(oldPublic);

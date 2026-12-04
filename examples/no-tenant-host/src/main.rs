@@ -17,7 +17,7 @@ use serde_json::json;
 
 const BUSINESS_AUDIENCE: &str = "embedded-idp-business";
 
-fn signing_key(path: &str) -> Result<RsaSigningKeyConfig, String> {
+fn signing_key(path: &str, algorithm: JwtSigningAlgorithm) -> Result<JwtSigningKey, String> {
     let metadata = fs::metadata(path).map_err(|_| "signing key is missing")?;
     if !metadata.is_file() || metadata.len() > 65_536 {
         return Err("invalid signing key file".into());
@@ -29,25 +29,30 @@ fn signing_key(path: &str) -> Result<RsaSigningKeyConfig, String> {
             return Err("signing key must be owner-only (chmod 600)".into());
         }
     }
-    RsaSigningKeyConfig::from_private_key_der(
+    JwtSigningKey::from_bytes(
+        algorithm,
         fs::read(path).map_err(|_| "cannot read signing key")?,
     )
-    .map_err(|_| "invalid RSA PKCS#8 signing key".into())
+    .map_err(|_| "invalid selected signing key".into())
 }
 
 fn build_app(config: &Config, business: ReportStore) -> Result<Router, String> {
     let adapter = PostgresStorageAdapter::new(config.idp.clone())
         .map_err(|_| "invalid IdP database configuration")?;
-    let store = PostgresAccessStore::new(adapter, config.mode)
-        .map_err(|error| format!("IdP is not ready: {error:?}"))?;
+    let store = PostgresAccessStore::new_with_device_pqc(
+        adapter,
+        config.mode,
+        config.device_proof_crypto == embedded_idp_security::DeviceProofCrypto::MlDsa44,
+    )
+    .map_err(|error| format!("IdP is not ready: {error:?}"))?;
     let catalog = PermissionCatalog::new(vec![]).map_err(|_| "invalid permission catalog")?;
     store
         .check_readiness(&catalog)
         .map_err(|_| "IdP is not ready; prepare the schema and administrator")?;
     business.ready()?;
-    let key = signing_key(&config.signing_key_file)?;
+    let key = signing_key(&config.signing_key_file, config.signing_algorithm)?;
     let tokens = || {
-        Rs256JwtService::new(
+        JwtService::from_signing_key(
             ProductionJwtConfig {
                 issuer: config.issuer.clone(),
                 audience: BUSINESS_AUDIENCE.into(),
@@ -57,7 +62,7 @@ fn build_app(config: &Config, business: ReportStore) -> Result<Router, String> {
                 clock_skew_secs: 0,
             },
             key.clone(),
-            vec![],
+            AccessTokenPurpose::Business,
         )
         .map_err(|_| "invalid business token configuration".to_string())
     };
@@ -96,8 +101,8 @@ fn build_app(config: &Config, business: ReportStore) -> Result<Router, String> {
             clock_skew_secs: config.proof_skew_secs,
         },
         store.clone(),
-        Ed25519PublicJwkParser,
-        RingEd25519Verifier,
+        config.device_proof_crypto,
+        config.device_proof_crypto,
         SecureDeviceChallengeGenerator,
         SystemClock,
         UuidV7IdGenerator,
@@ -155,9 +160,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .map_err(|_| "invalid IdP database configuration")?;
             let catalog =
                 PermissionCatalog::new(vec![]).map_err(|_| "invalid permission catalog")?;
-            let facts = adapter
-                .initialize_access_schema(config.mode, &catalog)
-                .map_err(|error| format!("IdP schema initialization failed: {error:?}"))?;
+            let facts = if config.device_proof_crypto
+                == embedded_idp_security::DeviceProofCrypto::MlDsa44
+            {
+                adapter.initialize_access_schema_with_device_pqc(config.mode, &catalog)
+            } else {
+                adapter.initialize_access_schema(config.mode, &catalog)
+            }
+            .map_err(|error| format!("IdP schema initialization failed: {error:?}"))?;
             business.init()?;
             business.ready()?;
             println!(

@@ -3,7 +3,7 @@
   "info": {
     "title": "Device scan login HTTP contract",
     "description": "Independent 18-operation scan contract. Browser (8) and device (10) routers are mounted separately with host-selected prefixes. Scan modes are configured per entry; UI assets are not part of this JSON API contract.",
-    "version": "3.0.0"
+    "version": "3.1.0"
   },
   "servers": [
     {
@@ -1951,7 +1951,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -1971,7 +1971,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -2255,7 +2255,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -2275,7 +2275,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -2559,7 +2559,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -2579,7 +2579,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -2863,7 +2863,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -2883,7 +2883,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -3167,7 +3167,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -3187,7 +3187,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -3471,7 +3471,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -3491,7 +3491,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -3775,7 +3775,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -3795,7 +3795,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -4086,7 +4086,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -4106,7 +4106,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -4390,7 +4390,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -4410,7 +4410,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",
@@ -4694,7 +4694,7 @@
           {
             "name": "x-device-key-id",
             "in": "header",
-            "description": "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+            "description": "Registered 32-byte public key thumbprint, unpadded base64url.",
             "required": true,
             "schema": {
               "type": "string",
@@ -4714,7 +4714,7 @@
           {
             "name": "x-device-signature",
             "in": "header",
-            "description": "64-byte Ed25519 signature, unpadded base64url.",
+            "description": "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
             "required": true,
             "schema": {
               "type": "string",

@@ -2,6 +2,8 @@
 
 本手册是设备生命周期、双向扫码、断网恢复和私网 HTTP 开发模式的统一升级入口。3.0.0 在两种 tenancy mode 下均要求 `tenant_v6`；软件版本、schema 名称、数据库结构版本和证明协议版本是不同概念，不能相互替代。
 
+> **3.1.0 补充：** 已在 3.0.0 使用 `tenant_v6`、RS256 和 Ed25519 的宿主，按默认配置升级 3.1.0 无需重跑迁移、换 JWT 密钥或重新登记设备。仅显式切换 JWT 到 ML-DSA-44 也可沿用 `tenant_v6`；切换设备证明则应另建 `tenant_v7`，没有原位迁移。见[后量子签名启用指南](post-quantum-signatures.md)。
+
 ## 选择升级路径
 
 先读取真实目标 schema 的 `access_state.tenancy_mode` 和 `module_version`，核对宿主配置及备份。保留既有 schema 名称，不因版本号变化重命名或初始化已有库。

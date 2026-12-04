@@ -499,7 +499,11 @@ pub fn device_document() -> utoipa::openapi::OpenApi {
     let string = json!({"type":"string"});
     let integer = json!({"type":"integer","minimum":0});
     let boolean = json!({"type":"boolean"});
-    let jwk = json!({"type":"object","description":"Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.","required":["kty","crv","x","kid"],"properties":{"kty":{"type":"string","enum":["OKP"]},"crv":{"type":"string","enum":["Ed25519"]},"x":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"},"kid":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}},"additionalProperties":false});
+    let legacy_jwk = json!({"type":"object","description":"Ed25519 public JWK. kid must equal the base64url SHA-256 thumbprint of the canonical RFC 7638 members crv, kty and x; private or unknown fields are rejected.","required":["kty","crv","x","kid"],"properties":{"kty":{"type":"string","enum":["OKP"]},"crv":{"type":"string","enum":["Ed25519"]},"x":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"},"kid":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}},"additionalProperties":false});
+    let jwk = json!({"description":"Public device key. Ed25519 is the default; ML-DSA-44 is opt-in. kid is the RFC 7638/9964 SHA-256 thumbprint.", "oneOf":[
+      {"type":"object","required":["kty","alg","pub","kid"],"properties":{"kty":{"type":"string","enum":["AKP"]},"alg":{"type":"string","enum":["ML-DSA-44"]},"pub":{"type":"string","pattern":"^[A-Za-z0-9_-]{1749}[AQgw]$"},"kid":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}},"additionalProperties":false},
+      legacy_jwk
+    ]});
     let schemas = json!({
       "Error":error,
       "DeviceAdmissionRequired":{"type":"object","required":["error","message"],"properties":{"error":{"type":"string","enum":["device_admission_required"]},"message":{"type":"string"}},"additionalProperties":false},
@@ -632,7 +636,7 @@ pub fn device_document() -> utoipa::openapi::OpenApi {
         "always",
         "Completes device registration using the public JWK and challenge/signature fields in this JSON body. The registration signature is verified by the device service; HTTP device-proof headers and admission grant are not used by this route. Completion is not idempotent: the one-time challenge and registration are consumed atomically. After an unknown response, query registration-result; do not replay the old signature. A challenge response alone does not prove that its challenge was stored or that completion is possible.",
     );
-    add("/devices/rotate-key",post,"deviceRotateKey",Some("Rotate"),"DeviceKey","200",json!([{"Bearer":[]}]),"always","Requires the current authenticated subject and an active device binding, plus Ed25519 signatures from both the current and proposed keys over the same DEVICE-KEY-ROTATION-V2 bytes. expected_key_id and expected_key_version are compare-and-swap preconditions; the service verifies the one-time device_key_rotation challenge, retires the old key, activates the new key, and appends audit atomically. This operation has no idempotency key or receipt; retrying the old challenge/signatures fails. After an unknown response, read the current device pointer and both relevant key metadata under the same active binding. A challenge response does not prove its nonce was persisted.");
+    add("/devices/rotate-key",post,"deviceRotateKey",Some("Rotate"),"DeviceKey","200",json!([{"Bearer":[]}]),"always","Requires the current authenticated subject and an active device binding, plus configured-algorithm signatures from both the current and proposed keys over the same DEVICE-KEY-ROTATION-V2 bytes. expected_key_id and expected_key_version are compare-and-swap preconditions; the service verifies the one-time device_key_rotation challenge, retires the old key, activates the new key, and appends audit atomically. This operation has no idempotency key or receipt; retrying the old challenge/signatures fails. After an unknown response, read the current device pointer and both relevant key metadata under the same active binding. A challenge response does not prove its nonce was persisted.");
     add("/devices", "get","deviceList",None,"DevicePage","200",json!([{"Bearer":[]}]),"always","Lists only devices bound to the authenticated subject, tenant and client. limit/cursor are query parameters; cursor is scoped.");
     add(
         "/devices/{device_id}",
@@ -729,11 +733,11 @@ pub fn shared_oidc_document() -> utoipa::openapi::OpenApi {
     let mut paths = serde_json::Map::new();
     paths.insert("/.well-known/openid-configuration".into(), json!({"get":{
         "operationId":"sharedOidcDiscovery",
-        "description":"Mounted once when at least one v2 business entry enables OIDC. Advertises authorization_code, S256, openid/profile/email scopes, RS256, and none/basic/post token authentication. This shared v2 metadata does not advertise device endpoints.",
+        "description":"Mounted once when at least one v2 business entry enables OIDC. Advertises authorization_code, S256, openid/profile/email scopes, the configured signing algorithm (default RS256; optional ML-DSA-44), and none/basic/post token authentication. This shared v2 metadata does not advertise device endpoints.",
         "responses":{"200":json_response("OIDC provider metadata",schema("Discovery"))},"security":[]
     }}));
     paths.insert("/oidc/jwks".into(), json!({"get":{
-        "operationId":"sharedOidcJwks","description":"RS256 public signing keys. Host response uses ETag and Cache-Control: public, max-age=300.",
+        "operationId":"sharedOidcJwks","description":"Public signing keys for the configured suite. Host response uses ETag and Cache-Control: public, max-age=300.",
         "responses":{"200":{
           "description":"JSON Web Key Set",
           "content":{"application/json":{"schema":schema("Jwks")}},
@@ -791,8 +795,11 @@ pub fn shared_oidc_document() -> utoipa::openapi::OpenApi {
       "servers":[{"url":"/"}],"paths":paths,
       "components":{"securitySchemes":{"Bearer":{"type":"http","scheme":"bearer"},"Basic":{"type":"http","scheme":"basic"}},"schemas":{
         "Error":error,"OAuthError":{"type":"object","required":["error"],"properties":{"error":{"type":"string"}},"additionalProperties":false},
-        "Discovery":{"type":"object","required":["issuer","authorization_endpoint","token_endpoint","jwks_uri","userinfo_endpoint","introspection_endpoint","revocation_endpoint","response_types_supported","grant_types_supported","subject_types_supported","id_token_signing_alg_values_supported","code_challenge_methods_supported","scopes_supported","token_endpoint_auth_methods_supported"],"properties":{"issuer":{"type":"string"},"authorization_endpoint":{"type":"string"},"token_endpoint":{"type":"string"},"jwks_uri":{"type":"string"},"userinfo_endpoint":{"type":"string"},"introspection_endpoint":{"type":"string"},"revocation_endpoint":{"type":"string"},"response_types_supported":{"type":"array","items":{"type":"string","enum":["code"]}},"grant_types_supported":{"type":"array","items":{"type":"string","enum":["authorization_code"]}},"subject_types_supported":{"type":"array","items":{"type":"string","enum":["public"]}},"id_token_signing_alg_values_supported":{"type":"array","items":{"type":"string","enum":["RS256"]}},"code_challenge_methods_supported":{"type":"array","items":{"type":"string","enum":["S256"]}},"scopes_supported":{"type":"array","items":{"type":"string","enum":["openid","profile","email"]}},"token_endpoint_auth_methods_supported":{"type":"array","items":{"type":"string","enum":["none","client_secret_basic","client_secret_post"]}}},"additionalProperties":false},
-        "Jwks":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"type":"object","required":["kid","kty","alg","use","n","e"],"properties":{"kid":{"type":"string"},"kty":{"type":"string","enum":["RSA"]},"alg":{"type":"string","enum":["RS256"]},"use":{"type":"string","enum":["sig"]},"n":{"type":"string"},"e":{"type":"string"}},"additionalProperties":false}}},"additionalProperties":false},
+        "Discovery":{"type":"object","required":["issuer","authorization_endpoint","token_endpoint","jwks_uri","userinfo_endpoint","introspection_endpoint","revocation_endpoint","response_types_supported","grant_types_supported","subject_types_supported","id_token_signing_alg_values_supported","code_challenge_methods_supported","scopes_supported","token_endpoint_auth_methods_supported"],"properties":{"issuer":{"type":"string"},"authorization_endpoint":{"type":"string"},"token_endpoint":{"type":"string"},"jwks_uri":{"type":"string"},"userinfo_endpoint":{"type":"string"},"introspection_endpoint":{"type":"string"},"revocation_endpoint":{"type":"string"},"response_types_supported":{"type":"array","items":{"type":"string","enum":["code"]}},"grant_types_supported":{"type":"array","items":{"type":"string","enum":["authorization_code"]}},"subject_types_supported":{"type":"array","items":{"type":"string","enum":["public"]}},"id_token_signing_alg_values_supported":{"type":"array","items":{"type":"string","enum":["ML-DSA-44","RS256"]}},"code_challenge_methods_supported":{"type":"array","items":{"type":"string","enum":["S256"]}},"scopes_supported":{"type":"array","items":{"type":"string","enum":["openid","profile","email"]}},"token_endpoint_auth_methods_supported":{"type":"array","items":{"type":"string","enum":["none","client_secret_basic","client_secret_post"]}}},"additionalProperties":false},
+        "Jwks":{"type":"object","required":["keys"],"properties":{"keys":{"type":"array","items":{"oneOf":[
+            {"type":"object","required":["kid","kty","alg","use","n","e"],"properties":{"kid":{"type":"string"},"kty":{"type":"string","enum":["RSA"]},"alg":{"type":"string","enum":["RS256"]},"use":{"type":"string","enum":["sig"]},"n":{"type":"string"},"e":{"type":"string"}},"additionalProperties":false},
+            {"type":"object","required":["kid","kty","alg","use","pub"],"properties":{"kid":{"type":"string"},"kty":{"type":"string","enum":["AKP"]},"alg":{"type":"string","enum":["ML-DSA-44"]},"use":{"type":"string","enum":["sig"]},"pub":{"type":"string","pattern":"^[A-Za-z0-9_-]{1749}[AQgw]$"}},"additionalProperties":false}
+        ]}}},"additionalProperties":false},
         "TokenResponse":{"type":"object","required":["access_token","refresh_token","refresh_token_version","token_type","scope","tenant_id","subject_account_id","session_id","expires_in"],"properties":{"access_token":{"type":"string"},"refresh_token":{"type":"string"},"refresh_token_version":{"type":"integer"},"token_type":{"type":"string","enum":["Bearer"]},"id_token":{"type":"string"},"scope":{"type":"string"},"tenant_id":{"type":"string"},"subject_account_id":{"type":"string"},"session_id":{"type":"string"},"expires_in":{"type":"integer"}},"additionalProperties":false},
         "UserInfo":{"type":"object","required":["sub","tenant_id","client_id"],"properties":{"sub":{"type":"string"},"tenant_id":{"type":"string"},"client_id":{"type":"string"},"email":{"type":"string"},"name":{"type":"string"}},"additionalProperties":false},
         "Introspection":{"oneOf":[{"type":"object","required":["active"],"properties":{"active":{"type":"boolean","enum":[false]}},"additionalProperties":false},{"type":"object","required":["active","tenant_id","sub","client_id","session_id","token_type","iat","exp"],"properties":{"active":{"type":"boolean","enum":[true]},"tenant_id":{"type":"string"},"sub":{"type":"string"},"client_id":{"type":"string"},"session_id":{"type":"string"},"token_type":{"type":"string","enum":["access_token","refresh_token"]},"iat":{"type":"integer"},"exp":{"type":"integer"},"scope":{"type":"string"}},"additionalProperties":false}]}
@@ -1364,7 +1371,7 @@ pub fn scan_document() -> utoipa::openapi::OpenApi {
                     ),
                     (
                         "x-device-key-id",
-                        "Registered 32-byte Ed25519 key thumbprint, unpadded base64url.",
+                        "Registered 32-byte public key thumbprint, unpadded base64url.",
                         json!({"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}),
                     ),
                     (
@@ -1374,7 +1381,7 @@ pub fn scan_document() -> utoipa::openapi::OpenApi {
                     ),
                     (
                         "x-device-signature",
-                        "64-byte Ed25519 signature, unpadded base64url.",
+                        "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
                         json!({"type":"string","pattern":"^[A-Za-z0-9_-]{86}$"}),
                     ),
                     (

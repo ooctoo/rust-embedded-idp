@@ -14,7 +14,21 @@ const origin = required('IDP_ORIGIN').replace(/\/$/, '');
 const entryId = required('SCAN_ENTRY_ID');
 const tenantId = required('SCAN_TENANT_ID');
 const deviceId = required('SCAN_DEVICE_ID');
-const privateJwk = JSON.parse(await readFile(required('SCAN_DEVICE_PRIVATE_JWK_FILE'), 'utf8'));
+const proofAlgorithm = process.env.SCAN_DEVICE_PROOF_ALGORITHM ?? 'Ed25519';
+if (!['ML-DSA-44', 'Ed25519'].includes(proofAlgorithm)) {
+  throw new Error('SCAN_DEVICE_PROOF_ALGORITHM must be ML-DSA-44 or Ed25519');
+}
+const legacy = proofAlgorithm === 'Ed25519';
+const proofKey = legacy
+  ? createPrivateKey({ key: JSON.parse(await readFile(required('SCAN_DEVICE_PRIVATE_JWK_FILE'), 'utf8')), format: 'jwk' })
+  : createPrivateKey(await readFile(required('SCAN_DEVICE_PRIVATE_PEM_FILE')));
+if (proofKey.asymmetricKeyType !== (legacy ? 'ed25519' : 'ml-dsa-44')) {
+  throw new Error('device signing key does not match SCAN_DEVICE_PROOF_ALGORITHM');
+}
+const publicKey = createPublicKey(proofKey);
+const keyId = legacy
+  ? sha256(JSON.stringify({ crv: 'Ed25519', kty: 'OKP', x: publicKey.export({ format: 'jwk' }).x }))
+  : sha256(JSON.stringify({ alg: 'ML-DSA-44', kty: 'AKP', pub: b64url(publicKey.export({ format: 'raw-public' })) }));
 const targetClientId = process.env.SCAN_TARGET_CLIENT_ID ?? 'desktop-app';
 const audience = process.env.SCAN_PROOF_AUDIENCE ?? 'embedded-idp-business';
 const stateFile = process.env.SCAN_STATE_FILE ?? '.local/device-scan-login-state.json';
@@ -68,16 +82,13 @@ async function deviceRequest(path, body, purpose, needsEntry = false) {
   const challenge = await request('/devices/proof/challenges', { tenant_id: tenantId, device_id: deviceId, purpose });
   const raw = JSON.stringify(needsEntry ? { ...body, entry_id: entryId, tenant_id: tenantId } : { ...body, tenant_id: tenantId });
   const signedAt = Math.floor(Date.now() / 1000);
-  const key = createPrivateKey({ key: privateJwk, format: 'jwk' });
-  const publicJwk = createPublicKey(key).export({ format: 'jwk' });
-  const keyId = sha256(JSON.stringify({ crv: 'Ed25519', kty: 'OKP', x: publicJwk.x }));
   const canonical = [
     'EMBEDDED-IDP-DEVICE-SCAN-V2', `tenant-id:${tenantId}`, `audience:${audience}`,
     'method:POST', `path:${path}`, `body-sha256:${sha256(Buffer.from(raw))}`,
     `challenge:${challenge.challenge}`, `device-id:${deviceId}`, `key-id:${keyId}`,
     `signed-at:${signedAt}`, `scan-context-sha256:${contextDigest(purpose)}`, '',
   ].join('\n');
-  const signature = b64url(sign(null, Buffer.from(canonical), key));
+  const signature = b64url(sign(null, Buffer.from(canonical), proofKey));
   const response = await fetch(`${origin}${path}`, { method: 'POST', headers: {
     'content-type': 'application/json', 'x-device-id': deviceId, 'x-device-key-id': keyId,
     'x-device-challenge': challenge.challenge, 'x-device-signature': signature,

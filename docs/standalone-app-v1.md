@@ -8,7 +8,7 @@ operations, and its other security controls.
 ## Prepare a local mode
 
 The reference host has two independent local modes, `disabled` and `enabled`.
-Both use the current `tenant_v6` Access schema and require an offline administrator
+Both use the default `tenant_v6` Access schema and require an offline administrator
 bootstrap before they can serve traffic. `init` copies templates only; it never
 rewrites an existing `.env` or `.env.<mode>` file.
 An existing `tenant_v3`, `tenant_v4` or `tenant_v5` schema must be backed up and
@@ -101,7 +101,7 @@ Use the same database, schema and mode for the subsequent direct
 The host examples also prepare business tables and own fixture markers; their
 complete `db-init` commands do not inherit this restricted-role guarantee.
 
-First initialization creates the current `tenant_v6` objects, system domain and
+Default initialization creates the `tenant_v6` objects, system domain and
 trusted permission catalog in one transaction, validates the layout before
 commit, and leaves administrator bootstrap incomplete. Existing host objects,
 owners and ACLs are preserved. A conflict or detected layout failure rolls back
@@ -128,14 +128,12 @@ bootstrap/business-table preparation are separate transactions. See the
 
 ## Signing key
 
-The reference host requires an RSA key of at least 3072 bits in unencrypted
-PKCS#8 DER form. Set `EMBEDDED_IDP_APP_SIGNING_KEY_FILE`; its default is
-`.local/idp-signing-key.der`. On Unix, the file must be owner-only (for example,
-mode `0600`).
-
-`key-init` generates the default local RSA-3072 PKCS#8 DER key once and refuses
-to overwrite an existing file. The key is shared by the local disabled and
-enabled modes unless configuration selects another path.
+The reference host defaults to RS256 with an RSA-3072+ PKCS#8 DER key
+(`.local/idp-signing-key.der` by default). `key-init` creates a key only if
+the target does not exist. To try ML-DSA-44, explicitly set
+`EMBEDDED_IDP_APP_SIGNING_ALGORITHM=ML-DSA-44` and a distinct
+`EMBEDDED_IDP_APP_SIGNING_KEY_FILE` before running `key-init`.
+See [post-quantum signatures](post-quantum-signatures.md).
 
 ## Online startup and readiness
 
@@ -173,7 +171,7 @@ authentication, not an API key or development header:
 Protected management APIs use the same bearer session. Business authentication,
 device, and OIDC routes retain their module roots: `/auth`, `/devices`, and
 `/oidc`. Discovery is at `/.well-known/openid-configuration`; `/oidc/jwks`
-publishes the real public RSA JWK set. The previous development subject-header,
+publishes the configured public key set (RSA by default, AKP with ML-DSA-44 opt-in). The previous development subject-header,
 development-key, plaintext-token, and empty-JWKS conventions are not used by
 this reference runtime.
 
@@ -181,7 +179,7 @@ this reference runtime.
 current tenant, with cursor pagination. The endpoint derives tenant and user
 from the access session; management credentials cannot select another subject.
 
-Device proofs are verified with Ed25519. Device provisioning is denied by
+Device proofs default to Ed25519; ML-DSA-44 requires explicit configuration. Device provisioning is denied by
 default. `EMBEDDED_IDP_APP_ALLOW_DEVICE_PROVISIONING=true` enables the reference
 host admission only; a production host must inject its own admission policy.
 
@@ -226,7 +224,7 @@ The original explicit-token login/refresh/logout and device-proof routes remain 
 
 Access v3 requires an explicit business identifier for permissions, roles and authorization checks. Existing v2 data requires a stopped-service mapping migration; see [the business authorization design](business-domain-authorization-design-v1.md). Schema directory names do not determine the Access version. Do not rerun bootstrap or silently recreate an existing database.
 
-The current tenant_v6 upgrade path, including the scan-login schema and explicit
+The historical tenant_v6 upgrade path, including the scan-login schema and explicit
 recovery closure migration, is documented in the [scan-login upgrade
 procedure](device-scan-login-upgrade.md). Device sessions and recovery windows
 are not shortened by the browser-only private-network HTTP mode.

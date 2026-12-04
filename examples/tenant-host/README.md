@@ -38,11 +38,11 @@ bootstrap-admin 的stdin是一行管理员密码。seed-fixtures 的stdin是严�
 
 管理client通过A01显式preparation；业务clients使用示例离线 insert-if-absent +完整定义比较事务，不覆盖已有冲突。注册元数据中的callback是client的有效配置占位；本示例未挂OIDC授权/code交换，不应把这些callback当作可用OAuth流程。
 
-`db-init` 拒绝接管已有未标记业务schema；marker与报告表在同一业务事务创建，IdP初始化另用既有tenant_v6机制，两库不形成一个事务。bootstrap不重设已有管理员。seed-fixtures会拒绝已存在的目标租户，失败可能保留前面已成功的fixture步骤；请核对专用schema后显式处理，脚本不会自动清空、覆盖或恢复。在线 `serve` 只检查，不迁移或补数据。生产宿主不得调用fixture命令。
+`db-init` 拒绝接管已有未标记业务schema；marker与报告表在同一业务事务创建，IdP 默认初始化为 tenant_v6，两库不形成一个事务。bootstrap不重设已有管理员。seed-fixtures会拒绝已存在的目标租户，失败可能保留前面已成功的fixture步骤；请核对专用schema后显式处理，脚本不会自动清空、覆盖或恢复。在线 `serve` 只检查，不迁移或补数据。生产宿主不得调用fixture命令。
 
 可设置 `TENANT_HOST_MANAGEMENT=false` 关闭管理UI/API；离线bootstrap和fixture准备仍使用独立管理身份。完整Web构建可独立运行 `./examples/tenant-host/run.sh build-web`，生成dist不会提交。
 
-`TENANT_HOST_ACCESS_TOKEN_TTL_SECS` 在宿主组装时设置访问令牌时效，默认 900 秒，允许 1–86399 秒。宿主从同一份 `AuthConfig` 向 Core 和 RS256 签发器传递时效，业务与管理入口均使用该值。刷新令牌配置为 86400 秒，会话配置为 604800 秒。会话末段签发的访问令牌会缩短至会话截止时间。配置变更在重新启动后用于新签发，已有令牌按原有过期时间验证。
+`TENANT_HOST_ACCESS_TOKEN_TTL_SECS` 在宿主组装时设置访问令牌时效，默认 900 秒，允许 1–86399 秒。宿主从同一份 `AuthConfig` 向 Core 和 JWT 签发器传递时效，业务与管理入口均使用该值。刷新令牌配置为 86400 秒，会话配置为 604800 秒。会话末段签发的访问令牌会缩短至会话截止时间。配置变更在重新启动后用于新签发，已有令牌按原有过期时间验证。
 
 ## React与无UI接入
 

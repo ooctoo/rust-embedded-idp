@@ -62,9 +62,15 @@ fn run() -> Result<(), String> {
             _ => return Err("explicit EMBEDDED_IDP_APP_TENANCY_MODE is required".into()),
         };
         let catalog = PermissionCatalog::new(vec![]).map_err(|_| "invalid permission catalog")?;
-        let facts = adapter
-            .initialize_access_schema(mode, &catalog)
-            .map_err(|error| format!("access schema initialization failed: {error:?}"))?;
+        let facts = match env::var("EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM") {
+            Ok(value) if value == "ML-DSA-44" => {
+                adapter.initialize_access_schema_with_device_pqc(mode, &catalog)
+            }
+            Ok(value) if value == "Ed25519" => adapter.initialize_access_schema(mode, &catalog),
+            Err(env::VarError::NotPresent) => adapter.initialize_access_schema(mode, &catalog),
+            _ => return Err("invalid EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM".into()),
+        }
+        .map_err(|error| format!("access schema initialization failed: {error:?}"))?;
         println!(
             "prepared {schema_name} version {}; administrator bootstrap complete: {}",
             facts.version, facts.bootstrap_completed
