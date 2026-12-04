@@ -25,7 +25,7 @@ const OLD_PASSWORD: &str = "Recovery-Old-Password-1!";
 const NEW_PASSWORD: &str = "Recovery-New-Password-2!";
 
 #[derive(Clone, Copy)]
-enum SmtpBehavior {
+pub(super) enum SmtpBehavior {
     Accept,
     Unknown,
     HoldForShutdown,
@@ -40,7 +40,7 @@ struct SmtpObservation {
     last_io_error: Option<String>,
 }
 
-struct LocalSmtp {
+pub(super) struct LocalSmtp {
     address: SocketAddr,
     observation: Arc<(Mutex<SmtpObservation>, Condvar)>,
     data_seen: Mutex<mpsc::Receiver<()>>,
@@ -50,7 +50,7 @@ struct LocalSmtp {
 }
 
 impl LocalSmtp {
-    fn start(behavior: SmtpBehavior) -> Self {
+    pub(super) fn start(behavior: SmtpBehavior) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -98,7 +98,7 @@ impl LocalSmtp {
         }
     }
 
-    fn port(&self) -> u16 {
+    pub(super) fn port(&self) -> u16 {
         self.address.port()
     }
 
@@ -120,7 +120,7 @@ impl LocalSmtp {
         }
     }
 
-    fn connection_count(&self) -> usize {
+    pub(super) fn connection_count(&self) -> usize {
         self.observation.0.lock().unwrap().connections
     }
 
@@ -137,7 +137,7 @@ impl LocalSmtp {
         self.observation.0.lock().unwrap().last_io_error.clone()
     }
 
-    fn captured_message(&self) -> Option<String> {
+    pub(super) fn captured_message(&self) -> Option<String> {
         let state = self.observation.0.lock().unwrap();
         (state.data_messages > 0).then(|| state.last_message.clone())
     }

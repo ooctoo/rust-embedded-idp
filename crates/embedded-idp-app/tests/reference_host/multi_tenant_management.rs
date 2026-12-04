@@ -1,7 +1,17 @@
-use super::{login, token, Db};
+use super::{
+    login,
+    security_runtime::{LocalSmtp, SmtpBehavior},
+    token, Db,
+};
 use embedded_idp_core::access::TenancyMode;
 use serde_json::{json, Value};
-use std::{fs, net::TcpListener};
+use std::{
+    env, fs,
+    io::Write,
+    net::TcpListener,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 #[test]
 #[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
@@ -79,7 +89,11 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
     let mut config: Value =
         serde_json::from_slice(&fs::read(db.dir.join("explicit.json")).unwrap()).unwrap();
     config["management"]["tenant_policy"] = json!({"kind":"choose"});
-    config["runtime"]["email"] = json!({"mode":"log"});
+    let smtp = LocalSmtp::start(SmtpBehavior::Accept);
+    config["runtime"]["email"] = json!({
+        "mode":"smtp", "smtp":{"host":"127.0.0.1","port":smtp.port(),"tls_mode":"plain"},
+        "from_email":"sender@example.test","subject":"Registration verification"
+    });
     config["business_entries"] = json!([
         {"login_entry": A, "client_id": A, "tenant_policy":{"kind":"fixed","tenant_id":A},"mount_prefix":"/product-a","registration_enabled":true},
         {"login_entry": B, "client_id": B, "tenant_policy":{"kind":"fixed","tenant_id":B},"mount_prefix":"/product-b","registration_enabled":true}
@@ -114,8 +128,9 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
     // Keep the registration router mounted on both entries so the test proves
     // the tenant policy is enforced, rather than merely seeing a missing route.
     let signup_email = "signup@example.test";
+    let signup_password = "Fixture-Signup123";
     let signup =
-        |tenant, email| json!({"tenant_id":tenant,"email":email,"password":"Fixture-Signup123"});
+        |tenant, email| json!({"tenant_id":tenant,"email":email,"password":signup_password});
     let closed = host.json(
         "POST",
         "/product-b/auth/register",
@@ -140,6 +155,7 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
         .unwrap()
         .get(0);
     assert_eq!(account_count, 0);
+    assert_eq!(smtp.connection_count(), 0);
     let pending = host.json(
         "POST",
         "/product-a/auth/register",
@@ -162,6 +178,76 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
         Some(signup(A, ADMIN_B)),
         409,
     );
+    // The code must come from the SMTP transaction, never from a response or
+    // the database. The following login calls exercise the actual tenant gates.
+    let pending_login = json!({"email":signup_email,"password":signup_password});
+    host.json(
+        "POST",
+        "/product-a/auth/login",
+        None,
+        None,
+        Some(pending_login.clone()),
+        401,
+    );
+    let message = smtp
+        .captured_message()
+        .expect("test mailbox did not receive registration mail");
+    assert!(
+        message.contains("To: signup@example.test"),
+        "incorrect verification recipient"
+    );
+    assert!(
+        message.contains("Subject: Registration verification"),
+        "incorrect verification subject"
+    );
+    let verification_code = message
+        .lines()
+        .find_map(|line| line.strip_prefix("Verification code: "))
+        .expect("verification code missing from test mailbox")
+        .trim();
+    assert!(
+        verification_code.len() == 6 && verification_code.bytes().all(|byte| byte.is_ascii_digit())
+    );
+    let verification =
+        json!({"tenant_id":A, "email":signup_email,"verification_code":verification_code});
+    let verified = host.json(
+        "POST",
+        "/product-a/auth/verify-email",
+        None,
+        None,
+        Some(verification.clone()),
+        200,
+    );
+    assert_eq!(verified["account_id"], pending_id);
+    assert_eq!(verified["account_status"], "active");
+    host.json(
+        "POST",
+        "/product-a/auth/verify-email",
+        None,
+        None,
+        Some(verification),
+        401,
+    );
+    let first_login = host.json(
+        "POST",
+        "/product-a/auth/login",
+        None,
+        None,
+        Some(pending_login.clone()),
+        200,
+    );
+    assert_eq!(first_login["session"]["account_id"], pending_id);
+    assert_eq!(first_login["session"]["tenant_id"], A);
+    host.json(
+        "POST",
+        "/product-b/auth/login",
+        None,
+        None,
+        Some(pending_login),
+        401,
+    );
+    assert_eq!(smtp.connection_count(), 1);
+
     let b_owner_path = format!(
         "/api/admin/accounts/{}",
         admin_b["session"]["account_id"].as_str().unwrap()
@@ -189,6 +275,35 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
         201,
     );
     let role_id = role["role"]["role_id"].as_str().unwrap();
+    // Browser writes start with no grant. The existing HTTP regression then
+    // independently exercises role + suspension, including without a browser.
+    if let Some(playwright) = env::var_os("IDP_MULTI_TENANT_PLAYWRIGHT_PATH") {
+        let smoke = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/check_multi_tenant_management_ui.mjs");
+        let mut runner =
+            Command::new(env::var_os("IDP_MULTI_TENANT_NODE").unwrap_or_else(|| "node".into()))
+                .arg(smoke)
+                .env("IDP_MULTI_TENANT_PLAYWRIGHT_PATH", playwright)
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("start local browser test");
+        let mut input = runner.stdin.take().unwrap();
+        serde_json::to_writer(
+            &mut input,
+            &json!({
+                "origin": format!("http://127.0.0.1:{}", host.port), "password":ADMIN_PASSWORD,
+                "admins":[ADMIN_A, ADMIN_B], "products":[A, B], "member":MEMBER, "memberId":id,
+                "roleName":role["role"]["name"], "roleId":role_id
+            }),
+        )
+        .unwrap();
+        input.flush().unwrap();
+        drop(input);
+        assert!(
+            runner.wait().unwrap().success(),
+            "browser grant/revoke failed"
+        );
+    }
     host.json(
         "POST",
         &format!("/api/admin/access/subjects/{id}/role-bindings"),
