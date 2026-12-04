@@ -268,6 +268,17 @@ fn scan_contract_is_separate_complete_resolvable_and_route_aligned() {
             }
             "device" => {
                 actual_device.insert(path.as_str());
+                let signature = op["parameters"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|parameter| parameter["name"] == "x-device-signature")
+                    .unwrap_or_else(|| panic!("signature header is missing: {path}"));
+                assert_eq!(signature["required"], true, "{path}");
+                assert_eq!(
+                    signature["schema"]["pattern"], "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$",
+                    "{path}: contract must accept both Ed25519 and ML-DSA-44"
+                );
             }
             side => panic!("unexpected scan side {side}"),
         }

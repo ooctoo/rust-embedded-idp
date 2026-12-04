@@ -1382,7 +1382,7 @@ pub fn scan_document() -> utoipa::openapi::OpenApi {
                     (
                         "x-device-signature",
                         "Unpadded base64url signature: 64 bytes for default Ed25519, or 2420 bytes when ML-DSA-44 is enabled.",
-                        json!({"type":"string","pattern":"^[A-Za-z0-9_-]{86}$"}),
+                        json!({"type":"string","pattern":"^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"}),
                     ),
                     (
                         "x-device-signed-at",

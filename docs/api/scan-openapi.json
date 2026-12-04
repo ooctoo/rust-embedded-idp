@@ -1975,7 +1975,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -2279,7 +2279,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -2583,7 +2583,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -2887,7 +2887,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -3191,7 +3191,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -3495,7 +3495,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -3799,7 +3799,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -4110,7 +4110,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -4414,7 +4414,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
@@ -4718,7 +4718,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{86}$"
+              "pattern": "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$"
             }
           },
           {
