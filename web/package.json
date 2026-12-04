@@ -12,6 +12,7 @@
     "test": "node --test management/client.test.mjs management/navigation.test.mjs embedded/client.test.mjs embedded/device-client.test.mjs embedded/device-registration-client.test.mjs embedded/device-key-rotation-client.test.mjs embedded/scan-login-protocol.test.mjs embedded/device-scan-client.test.mjs embedded/account-security-client.test.mjs embedded/account-security-workflow.test.mjs"
   },
   "dependencies": {
+    "@ant-design/pro-card": "2.10.0",
     "@ant-design/v5-patch-for-react-19": "^1.0.3",
     "antd": "^5.29.3",
     "jsbarcode": "3.11.6",

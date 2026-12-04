@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useRef, useState, useId } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useId, type ReactNode } from "react";
 import { Alert, Button, Card, Checkbox, Drawer, Form, Input, Radio, Select, Space, Table, Typography } from "antd";
 import { ManagementClient, type Account, type ManagedTenant, type TenantDetail } from "./client";
 import { useCursorPage } from "./pagination";
 import { discardChanges, ReadState, SafeConfirm, useWriteFeedback, WriteFeedback } from "./workflow";
+
+import TenantListTable from "./tenant-list-table";
+
+// Failure to fetch an optional visual chunk must not block tenant operations.
+const TenantCatalogCard = lazy(() => import("./tenant-catalog-card")
+  .catch(() => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> })));
 
 const statusLabel = { active: "启用", suspended: "暂停", archived: "已归档" };
 
@@ -36,7 +42,7 @@ export function AccountPicker({ client, select }: { client: ManagementClient; se
 
 type TenantValues = { tenant_id: string; name: string; status: ManagedTenant["status"]; allow_registration: boolean; email?: string; password?: string };
 function TenantEditor({ client, tenantId, close, changed, select }: {
-  client: ManagementClient; tenantId?: string; close: () => void; changed: () => void; select: (tenant: ManagedTenant) => void;
+  client: ManagementClient; tenantId?: string; close: (refresh: boolean) => void; changed: () => void; select: (tenant: ManagedTenant) => void;
 }) {
   const [record, setRecord] = useState<TenantDetail>();
   const [administrator, setAdministrator] = useState<Account>();
@@ -67,7 +73,7 @@ function TenantEditor({ client, tenantId, close, changed, select }: {
   }, [client, readTarget, attempt, form]);
   useEffect(() => () => { form.setFieldValue("password", undefined); }, [form]);
   const reload = () => { if (busy || loading) return; if (discardChanges(dirty || blocked)) { form.setFieldValue("password", undefined); setReadTarget(tenantId ?? originalId); setAttempt(v => v + 1); } };
-  const closeEditor = () => { if (!busy && !draft && discardChanges(dirty || blocked)) { form.setFieldValue("password", undefined); close(); } };
+  const closeEditor = () => { if (!busy && !draft && discardChanges(dirty || blocked)) { form.setFieldValue("password", undefined); close(write.outcome === "unknown"); } };
   return <Drawer rootClassName="management-workflow-editor" open title={tenantId ? "租户设置" : "创建租户"} width={680} onClose={closeEditor} closable={!busy && !draft} maskClosable={false} keyboard={!busy && !draft}>
     <WriteFeedback state={write} />
     {(tenantId || originalId) && <Button ref={reloadButton} disabled={busy || loading} onClick={reload}>重新加载租户</Button>}
@@ -134,16 +140,23 @@ function TenantTable({ client, filter, select }: { client: ManagementClient; fil
   const [editor, setEditor] = useState<{ tenantId?: string }>();
   const trigger = useRef<HTMLElement | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
-  const close = () => { setEditor(undefined); result.reload(); requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : createButton.current)?.focus()); };
+  const close = (refresh: boolean) => {
+    setEditor(undefined);
+    // Save paths already reload the page. Closing a read-only drawer should not
+    // discard the cursor or unmount the trigger just before restoring focus.
+    if (refresh) result.reload();
+    requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : createButton.current)?.focus());
+  };
   return <>
     <Space className="management-filter"><Button onClick={result.reload} disabled={result.loading}>刷新租户</Button><Button ref={createButton} type="primary" onClick={event => { trigger.current = event.currentTarget; setEditor({}); }}>创建租户</Button></Space>
     <ReadState loading={result.loading} error={result.error} status={result.errorStatus} empty={!!result.page && result.page.items.length === 0} emptyText={Object.keys(filter).length ? "没有符合条件的租户" : "暂无租户"} retry={result.reload}>
-    <Table<ManagedTenant> rowKey="tenant_id" dataSource={result.page?.items ?? []} loading={result.loading} pagination={false} scroll={{ x: 600 }}
-      locale={{ emptyText: result.error ? "未能读取租户" : "没有符合条件的租户" }} columns={[
-        { title: "租户", render: (_, t) => <>{t.name}<br /><Typography.Text type="secondary">{t.tenant_id}</Typography.Text></> },
-        { title: "状态", dataIndex: "status", render: (status: ManagedTenant["status"]) => statusLabel[status] },
-        { title: "操作", render: (_, t) => <Space wrap><Button onClick={() => select(t)} aria-label={`管理 ${t.name}`}>角色与成员</Button><Button aria-label={`设置租户 ${t.name}`} onClick={event => { trigger.current = event.currentTarget; setEditor({ tenantId: t.tenant_id }); }}>设置</Button></Space> },
-      ]} />{result.controls}
+    <Suspense fallback={<div role="status">正在准备租户列表…</div>}>
+      <TenantCatalogCard>
+        <TenantListTable items={result.page?.items ?? []} loading={result.loading} select={select}
+          edit={(tenant, element) => { trigger.current = element; setEditor({ tenantId: tenant.tenant_id }); }} />
+        {result.controls}
+      </TenantCatalogCard>
+    </Suspense>
     </ReadState>
     {editor && <TenantEditor client={client} tenantId={editor.tenantId} close={close} changed={result.reload} select={select} />}
   </>;

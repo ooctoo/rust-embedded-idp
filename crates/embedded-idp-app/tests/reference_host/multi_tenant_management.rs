@@ -79,7 +79,7 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
     assert!(joined["audit_id"].is_string());
 
     // The deployment-shaped phase uses one explicitly configured runtime.
-    drop(platform);
+    // Keep the fixed platform fixture available for the optional browser checks.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -292,6 +292,8 @@ fn shared_account_membership_and_permissions_are_isolated_between_products() {
             &mut input,
             &json!({
                 "origin": format!("http://127.0.0.1:{}", host.port), "password":ADMIN_PASSWORD,
+                "platformOrigin": format!("http://127.0.0.1:{}", platform.port),
+                "platformCredentials": {"email":"admin@example.test","password":"Runtime-Admin123"},
                 "admins":[ADMIN_A, ADMIN_B], "products":[A, B], "member":MEMBER, "memberId":id,
                 "roleName":role["role"]["name"], "roleId":role_id
             }),

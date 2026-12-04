@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 
 let input = '';
 for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
-const { origin, password, admins, products, member, memberId, roleName, roleId } = JSON.parse(input);
+const { origin, platformOrigin, platformCredentials, password, admins, products, member, memberId, roleName, roleId } = JSON.parse(input);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
+assert.match(platformOrigin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
 assert.deepEqual(products, ['product-a', 'product-b']);
 assert.ok([...admins, member].every(email => email.endsWith('@example.test')));
 const fixturePath = process.env.IDP_MULTI_TENANT_PLAYWRIGHT_PATH;
@@ -27,6 +28,48 @@ const button = (scope, name) => scope.getByRole('button', {
 });
 const errors = [];
 try {
+  // The ProTable is loaded only on the platform tenants page.
+  for (const width of [1440, 390]) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', () => errors.push('page_error'));
+    await page.goto(platformOrigin + '/#/platform/tenants');
+    await page.getByLabel('邮箱', { exact: true }).fill(platformCredentials.email);
+    await page.getByLabel('密码', { exact: true }).fill(platformCredentials.password);
+    await button(page, '登录').click();
+    await exact(page, 'heading', '租户管理').waitFor();
+    await page.locator(".ant-pro-card").waitFor();
+    const productRow = id => page.getByRole('row').filter({ has: button(page, '管理 ' + id) });
+    const a = productRow('product-a'), b = productRow('product-b');
+    await exact(a, 'cell', '启用').waitFor();
+    await exact(b, 'cell', '启用').waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    if (width === 1440) {
+      const filter = page.getByLabel('租户 ID', { exact: true });
+      await filter.fill('not-a-tenant');
+      await filter.press('Enter');
+      await page.getByText('没有符合条件的租户', { exact: true }).waitFor();
+      await filter.fill('product-a');
+      await filter.press('Enter');
+      await a.waitFor();
+      assert.equal(await b.count(), 0);
+      const settings = button(a, '设置租户 product-a');
+      await settings.click();
+      const editor = exact(page, 'dialog', '租户设置');
+      await editor.getByLabel('租户名称', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await editor.waitFor({ state: 'hidden' });
+      await settings.waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '设置租户 product-a');
+      await button(a, '管理 product-a').click();
+      await exact(page, 'heading', '成员管理').waitFor();
+      assert.ok(page.url().endsWith('#/tenants/product-a/members'));
+    }
+    await context.close();
+  }
+  console.log('PASS platform tenant table, filter, editor focus and mobile layout');
+
   async function actor(index) {
     const tenant = products[index];
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
