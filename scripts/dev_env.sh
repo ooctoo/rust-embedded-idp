@@ -41,13 +41,17 @@ case "${ACTION}" in
     temp_key="$(mktemp "${key_path}.tmp.XXXXXX")"
     cleanup_key() { rm -f -- "${temp_key}"; }
     trap cleanup_key EXIT
-    openssl genrsa 3072 2>/dev/null |
-      openssl pkcs8 -topk8 -nocrypt -outform DER -out "${temp_key}"
+    algorithm="${EMBEDDED_IDP_APP_SIGNING_ALGORITHM-RS256}"
+    case "${algorithm}" in
+      ML-DSA-44) openssl rand -out "${temp_key}" 32 ;;
+      RS256) openssl genrsa 3072 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -outform DER -out "${temp_key}" ;;
+      *) echo "invalid signing algorithm" >&2; exit 1 ;;
+    esac
     chmod 600 "${temp_key}"
     ln "${temp_key}" "${key_path}"
     rm -f -- "${temp_key}"
     trap - EXIT
-    echo "created owner-only RSA3072 PKCS#8 DER signing key: ${key_path}"
+    echo "created owner-only ${algorithm} signing key: ${key_path}"
     ;;
   db-init)
     source "${MODULE_ROOT}/scripts/load_dev_env.sh"

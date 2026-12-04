@@ -1,5 +1,9 @@
 # 通用扫码授权设备登录技术设计
 
+> The classical algorithms in these scan protocol design describe the historical or
+> explicit-legacy profile. For current reference defaults and key formats,
+> see [post-quantum signatures](post-quantum-signatures.md).
+
 里程碑：3.0.0；更新日期：2026-10-09。PR #16、#17、#18 已合入主干，当前存储为 `tenant_v6`。本文描述当前扫码契约；开发例外见[私网 HTTP 契约](development-private-http.md)，部署见[升级手册](device-scan-login-upgrade.md)，证据见[验收记录](device-scan-login-validation.md)。文件名 v1 是文档修订标识，不是软件版本或证明 profile。
 
 本设计为已登记设备提供两种人员登录方式：手机扫描设备显示码，以及设备扫描手机出示码。两种方式均由手机上的已认证人员确认具体目标设备，再为目标设备签发独立的人员设备会话。设备后续使用现有 refresh、注销、设备会话认证及业务授权体系。

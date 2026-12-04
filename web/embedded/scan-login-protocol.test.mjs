@@ -28,7 +28,7 @@ test("codes, fixed verification origin and canonical paths reject cross-flow inj
 test("transport signs exact raw bytes and headers, never sends credentials, rejects expired proof", async () => {
   const body = { tenant_id: target.tenant_id, grant_id: "11111111-1111-4111-8111-111111111111", delivery_secret: "A".repeat(43) };
   let signed, calls = 0;
-  const signer = { async signRequest(input) { signed = input; return { key_id: "A".repeat(43), signature: "A".repeat(86) }; } };
+  const signer = { algorithm: "Ed25519", async signRequest(input) { signed = input; return { key_id: "A".repeat(43), signature: "A".repeat(86) }; } };
   const transport = async (url, init) => {
     calls++;
     assert.equal(init.credentials, "omit"); assert.equal(init.redirect, "error"); assert.equal(init.cache, "no-store");
@@ -42,7 +42,7 @@ test("transport signs exact raw bytes and headers, never sends credentials, reje
   await scanRequest(target, signer, transport, "status", body, () => {});
   assert.equal(calls, 2);
   let signedExpired = false;
-  await assert.rejects(scanRequest(target, { async signRequest() { signedExpired = true; } }, async () => Response.json({ challenge: "A".repeat(43), expires_at_unix_secs: 1 }), "status", body, () => {}));
+  await assert.rejects(scanRequest(target, { algorithm: "Ed25519", async signRequest() { signedExpired = true; } }, async () => Response.json({ challenge: "A".repeat(43), expires_at_unix_secs: 1 }), "status", body, () => {}));
   assert.equal(signedExpired, false);
   await assert.rejects(scanHashSecret("B".repeat(43)));
 });
@@ -62,4 +62,21 @@ test("progress and bundle schemas reject wrong scope, unknown fields and inconsi
   assert.throws(() => parseScanBundle({ ...bundle, session: { ...bundle.session, client_id: "other" } }, target));
   assert.throws(() => parseScanBundle({ ...bundle, session: { ...bundle.session, tenant_id: "other" } }, target));
   assert.throws(() => parseScanBundle({ ...bundle, receipt_nonce: "B".repeat(43) }, target));
+});
+
+test("scan proof defaults to Ed25519, and an ML-DSA wire proof requires explicit opt-in", async () => {
+  const body = { tenant_id: target.tenant_id };
+  let writes = 0;
+  const transport = async (url, init) => {
+    if (url.endsWith("/devices/proof/challenges")) return Response.json({ challenge: "A".repeat(43), expires_at_unix_secs: Math.floor(Date.now() / 1000) + 60 });
+    assert.equal(init.headers["x-device-signature"].length, writes === 0 ? 86 : 3227);
+    writes++;
+    return Response.json({ ok: true });
+  };
+  const signer = (length) => ({ async signRequest() { return { key_id: "A".repeat(43), signature: "A".repeat(length) }; } });
+  await scanRequest(target, signer(86), transport, "status", body, () => {});
+  await assert.rejects(scanRequest(target, signer(3227), transport, "status", body, () => {}));
+  await assert.rejects(scanRequest(target, { ...signer(86), algorithm: "ML-DSA-44" }, transport, "status", body, () => {}));
+  await scanRequest(target, { ...signer(3227), algorithm: "ML-DSA-44" }, transport, "status", body, () => {});
+  assert.equal(writes, 2);
 });

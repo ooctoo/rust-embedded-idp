@@ -422,7 +422,6 @@ where
         consume: bool,
     ) -> Result<(VerifiedDeviceTransportRequest, bool), TenantAuthError> {
         let digest = digest_device_challenge(&proof.challenge).map_err(|_| invalid_proof())?;
-        let signature = proof.signature_bytes().map_err(|_| invalid_proof())?;
         let device = tx
             .lock_proof_device(tenant, &proof.device_id)?
             .ok_or_else(invalid_proof)?;
@@ -457,13 +456,13 @@ where
         )?;
         let public_key = self
             .jwk_parser
-            .validate_ed25519_public_jwk(&key.public_jwk)
+            .validate_proof_public_jwk(&key.public_jwk)
             .map_err(|_| invalid_proof())?;
         if public_key.key_id != key.key_id {
             return Err(invalid_proof());
         }
         self.verifier
-            .verify_ed25519(&public_key.public_key, canonical, &signature)
+            .verify_proof(&public_key.public_key, canonical, &proof.signature)
             .map_err(|_| invalid_proof())?;
         // Do not disclose device/binding/replay state until the signature passes.
         if device.status != DeviceStatus::Active

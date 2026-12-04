@@ -79,7 +79,7 @@ const transport = async (url: string, init: RequestInit) => {
 };
 
 async function createClient() {
-  return new DeviceRegistrationClient({ target, signer: await makeSigner(), admission, store, transport });
+  return new DeviceRegistrationClient({ algorithm: "Ed25519", target, signer: await makeSigner(), admission, store, transport });
 }
 const root = createRoot(document.getElementById("root")!);
 function App() {

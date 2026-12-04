@@ -1,7 +1,7 @@
 //! Frozen host registry. Routing hints never replace the selected service's
 //! client authentication, live session checks, or authorization-code binding.
 use embedded_idp_core::{access::*, AccessTokenPurpose, AccessTokenValidator, SecretString};
-use embedded_idp_security::Rs256JwtService;
+use embedded_idp_security::JwtService;
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 pub(crate) struct OidcEntry {
@@ -10,7 +10,7 @@ pub(crate) struct OidcEntry {
 }
 pub(crate) struct OidcDispatch {
     pub entries: BTreeMap<String, OidcEntry>,
-    pub tokens: Rs256JwtService,
+    pub tokens: JwtService,
 }
 impl OidcDispatch {
     fn entry(&self, client: &str) -> Result<&OidcEntry, TenantAuthError> {

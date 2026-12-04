@@ -16,6 +16,8 @@ pub struct Config {
     pub business_schema: String,
     pub business_id: String,
     pub signing_key_file: String,
+    pub device_proof_crypto: embedded_idp_security::DeviceProofCrypto,
+    pub signing_algorithm: embedded_idp_security::JwtSigningAlgorithm,
     pub client_id: String,
     pub login_policy: LoginTenantPolicy,
     pub auth: AuthConfig,
@@ -142,6 +144,24 @@ impl Config {
             business_uri,
             business_schema,
             business_id,
+            device_proof_crypto: match std::env::var("EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM") {
+                Ok(value) => value
+                    .parse()
+                    .map_err(|_| "invalid EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM")?,
+                Err(std::env::VarError::NotPresent) => {
+                    embedded_idp_security::DeviceProofCrypto::default()
+                }
+                Err(_) => return Err("invalid EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM".into()),
+            },
+            signing_algorithm: match std::env::var("EMBEDDED_IDP_APP_SIGNING_ALGORITHM") {
+                Ok(value) => value
+                    .parse()
+                    .map_err(|_| "invalid EMBEDDED_IDP_APP_SIGNING_ALGORITHM")?,
+                Err(std::env::VarError::NotPresent) => {
+                    embedded_idp_security::JwtSigningAlgorithm::default()
+                }
+                Err(_) => return Err("invalid EMBEDDED_IDP_APP_SIGNING_ALGORITHM".into()),
+            },
             signing_key_file: value(
                 "EMBEDDED_IDP_APP_SIGNING_KEY_FILE",
                 "examples/no-tenant-host/.local/idp-signing-key.der",

@@ -189,9 +189,20 @@ fn shared_oidc_contract_is_current_complete_and_separate_from_business_entries()
     ] {
         assert!(host.contains(metadata), "host discovery drift: {metadata}");
     }
-    assert!(host.contains(
-        r#""kty":k.key_type,"alg":k.algorithm,"use":k.public_key_use,"n":k.modulus,"e":k.exponent"#
-    ));
+    assert!(host
+        .contains(r#""id_token_signing_alg_values_supported":[config.signing_algorithm.name()]"#));
+    for key_fields in [
+        ["kid", "kty", "alg", "use", "n", "e"].as_slice(),
+        ["kid", "kty", "alg", "use", "pub"].as_slice(),
+    ] {
+        assert!(
+            value["components"]["schemas"]["Jwks"]["properties"]["keys"]["items"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|key| key["required"] == json!(key_fields))
+        );
+    }
     assert!(host.contains("public, max-age=300"));
 }
 
@@ -257,6 +268,17 @@ fn scan_contract_is_separate_complete_resolvable_and_route_aligned() {
             }
             "device" => {
                 actual_device.insert(path.as_str());
+                let signature = op["parameters"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|parameter| parameter["name"] == "x-device-signature")
+                    .unwrap_or_else(|| panic!("signature header is missing: {path}"));
+                assert_eq!(signature["required"], true, "{path}");
+                assert_eq!(
+                    signature["schema"]["pattern"], "^(?:[A-Za-z0-9_-]{86}|[A-Za-z0-9_-]{3227})$",
+                    "{path}: contract must accept both Ed25519 and ML-DSA-44"
+                );
             }
             side => panic!("unexpected scan side {side}"),
         }
@@ -1052,7 +1074,7 @@ fn device_contract_export_is_stable_and_profiles_are_conditional() {
         );
     }
     assert_eq!(
-        rotate_body["properties"]["proposed_public_jwk"]["required"],
+        rotate_body["properties"]["proposed_public_jwk"]["oneOf"][1]["required"],
         json!(["kty", "crv", "x", "kid"])
     );
     assert_eq!(
@@ -1160,9 +1182,22 @@ fn device_contract_export_is_stable_and_profiles_are_conditional() {
         2
     );
     let jwk = &generated["components"]["schemas"]["Provision"]["properties"]["public_jwk"];
-    assert_eq!(jwk["required"], json!(["kty", "crv", "x", "kid"]));
-    assert_eq!(jwk["properties"]["kty"]["enum"], json!(["OKP"]));
-    assert_eq!(jwk["properties"]["crv"]["enum"], json!(["Ed25519"]));
+    assert_eq!(
+        jwk["oneOf"][0]["required"],
+        json!(["kty", "alg", "pub", "kid"])
+    );
+    assert_eq!(
+        jwk["oneOf"][0]["properties"]["alg"]["enum"],
+        json!(["ML-DSA-44"])
+    );
+    assert_eq!(
+        jwk["oneOf"][1]["required"],
+        json!(["kty", "crv", "x", "kid"])
+    );
+    assert_eq!(
+        jwk["oneOf"][1]["properties"]["crv"]["enum"],
+        json!(["Ed25519"])
+    );
     assert!(jwk["description"]
         .as_str()
         .unwrap()

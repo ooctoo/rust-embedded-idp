@@ -307,6 +307,8 @@ pub(crate) struct JwkHttpResponse {
     pub(crate) x: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) y: Option<String>,
+    #[serde(rename = "pub", skip_serializing_if = "Option::is_none")]
+    pub(crate) public: Option<String>,
 }
 
 #[derive(Serialize)]

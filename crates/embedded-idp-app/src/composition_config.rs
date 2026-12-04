@@ -7,6 +7,7 @@ use embedded_idp_core::{
     access::{LoginTenantPolicy, TenancyMode},
     AccessTokenPurpose, AuthConfig, DeviceConfig, EmbeddedIdpConfig, OidcConfig,
 };
+use embedded_idp_security::{DeviceProofCrypto, JwtSigningAlgorithm};
 use embedded_idp_storage_postgres::{DbPoolConfig, PgConnectionConfig, PgStorageConfig, PgTlsMode};
 use serde::{
     de::{self, IntoDeserializer, MapAccess, SeqAccess, Visitor},
@@ -80,6 +81,8 @@ pub(crate) struct AppConfig {
     pub email_delivery: Option<EmailDeliveryConfig>,
     pub tenancy_mode: TenancyMode,
     pub signing_key_file: String,
+    pub device_proof_crypto: DeviceProofCrypto,
+    pub signing_algorithm: JwtSigningAlgorithm,
     pub management: EntryConfig,
     pub business_entries: Vec<EntryConfig>,
     pub reference_business: Option<ReferenceBusinessConfig>,
@@ -103,6 +106,10 @@ struct Runtime {
     bind_addr: String,
     issuer: String,
     signing_key_file: String,
+    #[serde(default)]
+    device_proof_crypto: DeviceProofCrypto,
+    #[serde(default)]
+    signing_algorithm: JwtSigningAlgorithm,
     postgres: Postgres,
     #[serde(default)]
     http: Http,
@@ -387,6 +394,8 @@ impl AppConfig {
             email_delivery: Some(c.email_delivery.clone()),
             tenancy_mode: c.tenancy_mode,
             signing_key_file: c.signing_key_file.clone(),
+            signing_algorithm: c.signing_algorithm,
+            device_proof_crypto: c.device_proof_crypto,
             management: EntryConfig {
                 login_entry: "management".into(),
                 client_id: "idp-management".into(),
@@ -652,6 +661,8 @@ impl AppConfig {
             email_delivery: None,
             tenancy_mode: mode,
             signing_key_file: resolve_path(base, &d.runtime.signing_key_file)?,
+            signing_algorithm: d.runtime.signing_algorithm,
+            device_proof_crypto: d.runtime.device_proof_crypto,
             management,
             business_entries,
             reference_business: None,
@@ -796,7 +807,10 @@ impl AppConfig {
             }
             if let Some(device) = &e.device {
                 if !providers.contains(&device.admission_provider)
-                    || device.profile_provider != "ed25519-v2"
+                    || !matches!(
+                        device.profile_provider.as_str(),
+                        "device-proof-v2" | "ed25519-v2"
+                    )
                 {
                     return Err("missing or unsupported device admission/profile provider".into());
                 }
@@ -1822,6 +1836,8 @@ mod tests {
                 tenant_id: "0".into(),
             },
             signing_key_file: "key".into(),
+            device_proof_crypto: DeviceProofCrypto::default(),
+            signing_algorithm: JwtSigningAlgorithm::default(),
             allow_device_provisioning: true,
             scan_login: None,
         };

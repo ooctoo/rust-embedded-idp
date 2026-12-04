@@ -7,6 +7,7 @@
 | 层 | 入口 | 覆盖边界 |
 | --- | --- | --- |
 | 构建、静态与UT | [ci.yml](../.github/workflows/ci.yml)、Web测试、workspace测试 | 继续覆盖Rust/Web构建、静态检查、业务规则和本地状态；`cargo test --workspace` 不运行 `#[ignore]` 的真实数据库测试。 |
+| 原生后量子扫码 | `native-pqc`、Node.js 24 | 强制运行原生扫码示例的 ML-DSA-44 签名验证，并复核无选择器时仍用 Ed25519。 |
 | PostgreSQL/HTTP集成 | [run_live_postgres_checks.sh](../scripts/run_live_postgres_checks.sh)、CI隔离入口 | 通过显式测试URI运行真实适配器、事务和参考宿主HTTP合同；不等同生产数据库升级或部署。 |
 | 关键浏览器E2E | [check_ci_e2e.mjs](../scripts/check_ci_e2e.mjs)、[run_ci_e2e.py](../scripts/run_ci_e2e.py)、[ci.yml](../.github/workflows/ci.yml) | 六组固定选集在隔离参考宿主上验证真实用户路径；不等于旧N2全量逐页/排列覆盖。 |
 

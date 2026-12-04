@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.0 (unreleased)
+
+- Added opt-in ML-DSA-44 for JWTs and tenant-device proofs, including the native scan example and Web SDK. Defaults remain RS256 and Ed25519. Switching the defaults is planned for 4.0.
+- Existing `tenant_v6` schemas and RSA keys remain usable without migration. ML-DSA JWTs need a separate seed; ML-DSA device proofs require a fresh, explicitly initialized `tenant_v7` schema.
+- See the [post-quantum signature policy](docs/post-quantum-signatures.md) for selectors, key setup and how opt-in affects OIDC discovery. This does not change TLS.
+
 ## 3.0.0 — 2026-10-09
 
 ### Device scan login milestone

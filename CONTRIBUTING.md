@@ -48,7 +48,8 @@ its database and administrator before starting:
 
 `key-init` creates one shared RSA3072 PKCS#8 DER signing key at
 `.local/idp-signing-key.der`; both modes use that path from the shared `.env`.
-The key is created only when absent and is never printed. The reference-host
+The key is created only when absent and is never printed. For opt-in ML-DSA-44
+key and schema setup, see [post-quantum signatures](docs/post-quantum-signatures.md). The reference-host
 `scripts/dev_env.sh` and `scripts/run_live_postgres_checks.sh` require a mode
 and load `.env` followed by
 `.env.<mode>`; mode settings override shared settings. The separate

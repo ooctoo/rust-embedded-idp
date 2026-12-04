@@ -142,7 +142,7 @@ def start(mode, schema, label, policy, mount="/identity", ui="/console"):
     config = {
         "version": 1,
         "runtime": {"tenancy_mode": mode, "bind_addr": "127.0.0.1:" + str(port), "issuer": origin,
-                    "signing_key_file": "key.der", "postgres": {"connection": {
+                    "signing_key_file": "key.der", "signing_algorithm": "RS256", "postgres": {"connection": {
                         "uri_ref": {"env": "UI_B_DATABASE_URI"}, "schema_name": schema, "tls_mode": "disable"}},
                     "http": {"browser_origin": origin}},
         "management": {"login_entry": label, "client_id": "management-ui-b", "tenant_policy": policy,

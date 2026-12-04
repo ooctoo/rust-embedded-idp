@@ -10,6 +10,9 @@ use embedded_idp_core::{
     OidcMetadataService, RefreshTokenGenerator, ScopedAccessTokenIssuer, SecretString,
     ServiceError, TokenError, TokenIssuer, ValidatedAccessToken,
 };
+use ml_dsa::{
+    EncodedVerifyingKey, Keypair, MlDsa44, Signature, Signer, SigningKey, Verifier, VerifyingKey,
+};
 use rand_core::{OsRng, RngCore};
 use ring::rand::SystemRandom;
 use ring::rsa::{KeyPair as RsaKeyPair, PublicKeyComponents};
@@ -94,6 +97,102 @@ pub struct ValidatedIdToken {
     pub auth_time: SystemTime,
 }
 
+/// Host policy; never inferred from a key file or an untrusted JWT header.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum JwtSigningAlgorithm {
+    #[serde(rename = "ML-DSA-44")]
+    MlDsa44,
+    #[default]
+    #[serde(rename = "RS256")]
+    Rs256,
+}
+
+impl JwtSigningAlgorithm {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::Rs256 => "RS256",
+        }
+    }
+}
+
+/// The selector was not an explicitly supported JWT algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedJwtSigningAlgorithm;
+
+impl std::str::FromStr for JwtSigningAlgorithm {
+    type Err = UnsupportedJwtSigningAlgorithm;
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "ML-DSA-44" => Ok(Self::MlDsa44),
+            "RS256" => Ok(Self::Rs256),
+            _ => Err(UnsupportedJwtSigningAlgorithm),
+        }
+    }
+}
+
+/// RS256 uses a PKCS#8 DER RSA key. ML-DSA-44 uses one 32-byte seed.
+/// The selected policy, never the shape of the file, determines the format.
+#[derive(Clone)]
+pub struct JwtSigningKey {
+    material: SigningMaterial,
+}
+
+#[derive(Clone)]
+enum SigningMaterial {
+    MlDsa44(Arc<SigningKey<MlDsa44>>),
+    Rs256(RsaSigningKeyConfig),
+}
+
+impl JwtSigningKey {
+    pub fn from_bytes(
+        algorithm: JwtSigningAlgorithm,
+        mut bytes: Vec<u8>,
+    ) -> Result<Self, JwtConfigurationError> {
+        use zeroize::Zeroize;
+        let material = match algorithm {
+            JwtSigningAlgorithm::MlDsa44 => {
+                let seed = ml_dsa::Seed::try_from(bytes.as_slice());
+                bytes.zeroize();
+                let mut seed = seed.map_err(|_| JwtConfigurationError::InvalidPrivateKey)?;
+                let key = SigningKey::from_seed(&seed);
+                seed.zeroize();
+                SigningMaterial::MlDsa44(Arc::new(key))
+            }
+            JwtSigningAlgorithm::Rs256 => {
+                SigningMaterial::Rs256(RsaSigningKeyConfig::from_private_key_der(bytes)?)
+            }
+        };
+        Ok(Self { material })
+    }
+}
+
+#[derive(Clone)]
+pub struct MlDsaPublicKeyConfig {
+    pub key_id: String,
+    /// RFC 9964 JWK "pub": unpadded base64url of the FIPS 204 public key.
+    pub public_key: String,
+}
+
+enum SigningBackend {
+    MlDsa44(Arc<SigningKey<MlDsa44>>),
+    Rs256(Arc<RsaKeyPair>),
+}
+
+enum VerificationBackend {
+    MlDsa44(Vec<(String, VerifyingKey<MlDsa44>)>),
+    Rs256(Vec<RsaPublicKey>),
+}
+
+impl VerificationBackend {
+    fn len(&self) -> usize {
+        match self {
+            Self::MlDsa44(keys) => keys.len(),
+            Self::Rs256(keys) => keys.len(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct RsaPublicKey {
     key_id: String,
@@ -101,20 +200,20 @@ struct RsaPublicKey {
     exponent: Vec<u8>,
 }
 
-pub struct Rs256JwtService {
+pub struct JwtService {
     purpose: AccessTokenPurpose,
     config: ProductionJwtConfig,
-    active_key: Arc<RsaKeyPair>,
+    active_key: SigningBackend,
     active_key_id: String,
-    verification_keys: Vec<RsaPublicKey>,
+    verification_keys: VerificationBackend,
     jwks: JwksDocument,
     jwks_etag: String,
 }
 
-impl std::fmt::Debug for Rs256JwtService {
+impl std::fmt::Debug for JwtService {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("Rs256JwtService")
+            .debug_struct("JwtService")
             .field("config", &self.config)
             .field("purpose", &self.purpose)
             .field("active_key_id", &self.active_key_id)
@@ -124,7 +223,10 @@ impl std::fmt::Debug for Rs256JwtService {
     }
 }
 
-impl Rs256JwtService {
+/// Explicit compatibility alias for callers selecting RSA with typed RSA keys.
+pub type Rs256JwtService = JwtService;
+
+impl JwtService {
     fn configured_access_expiry(&self, issued_at: SystemTime) -> Result<SystemTime, TokenError> {
         issued_at
             .checked_add(Duration::from_secs(self.config.access_token_ttl_secs))
@@ -184,12 +286,98 @@ impl Rs256JwtService {
         Ok(Self {
             purpose: AccessTokenPurpose::Business,
             config,
-            active_key: Arc::new(active_key),
+            active_key: SigningBackend::Rs256(Arc::new(active_key)),
             active_key_id: active_public.key_id,
-            verification_keys,
+            verification_keys: VerificationBackend::Rs256(verification_keys),
             jwks,
             jwks_etag,
         })
+    }
+
+    /// Normal host entry point; defaults are chosen by JwtSigningAlgorithm, not by key shape.
+    pub fn from_signing_key(
+        config: ProductionJwtConfig,
+        key: JwtSigningKey,
+        purpose: AccessTokenPurpose,
+    ) -> Result<Self, JwtConfigurationError> {
+        let mut service = match key.material {
+            SigningMaterial::MlDsa44(key) => Self::from_ml_dsa(config, key, vec![])?,
+            SigningMaterial::Rs256(key) => Self::new(config, key, vec![])?,
+        };
+        service.purpose = purpose;
+        Ok(service)
+    }
+
+    pub fn new_ml_dsa(
+        config: ProductionJwtConfig,
+        key: JwtSigningKey,
+        overlap: Vec<MlDsaPublicKeyConfig>,
+        purpose: AccessTokenPurpose,
+    ) -> Result<Self, JwtConfigurationError> {
+        let SigningMaterial::MlDsa44(key) = key.material else {
+            return Err(JwtConfigurationError::InvalidPrivateKey);
+        };
+        let mut service = Self::from_ml_dsa(config, key, overlap)?;
+        service.purpose = purpose;
+        Ok(service)
+    }
+
+    fn from_ml_dsa(
+        config: ProductionJwtConfig,
+        key: Arc<SigningKey<MlDsa44>>,
+        overlap: Vec<MlDsaPublicKeyConfig>,
+    ) -> Result<Self, JwtConfigurationError> {
+        validate_config(&config)?;
+        let public = key.verifying_key().clone();
+        let active_key_id = ml_dsa_thumbprint(&Base64UrlUnpadded::encode_string(&public.encode()));
+        let mut keys = vec![(active_key_id.clone(), public)];
+        for old in overlap {
+            let bytes =
+                decode_canonical(&old.public_key).ok_or(JwtConfigurationError::InvalidPublicKey)?;
+            let encoded = EncodedVerifyingKey::<MlDsa44>::try_from(bytes.as_slice())
+                .map_err(|_| JwtConfigurationError::InvalidPublicKey)?;
+            if old.key_id != ml_dsa_thumbprint(&old.public_key) {
+                return Err(JwtConfigurationError::KeyIdMismatch);
+            }
+            if keys.iter().any(|(kid, _)| kid == &old.key_id) {
+                return Err(JwtConfigurationError::DuplicateKeyId);
+            }
+            keys.push((old.key_id, VerifyingKey::decode(&encoded)));
+        }
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        let jwks = JwksDocument {
+            keys: keys
+                .iter()
+                .map(|(kid, key)| JsonWebKey {
+                    key_id: kid.clone(),
+                    key_type: "AKP".into(),
+                    algorithm: JwtSigningAlgorithm::MlDsa44.name().into(),
+                    public_key_use: "sig".into(),
+                    curve: None,
+                    modulus: None,
+                    exponent: None,
+                    x: Some(Base64UrlUnpadded::encode_string(&key.encode())),
+                    y: None,
+                })
+                .collect(),
+        };
+        let jwks_etag = ml_dsa_etag(&jwks);
+        Ok(Self {
+            purpose: AccessTokenPurpose::Business,
+            config,
+            active_key: SigningBackend::MlDsa44(key),
+            active_key_id,
+            verification_keys: VerificationBackend::MlDsa44(keys),
+            jwks,
+            jwks_etag,
+        })
+    }
+
+    pub fn algorithm(&self) -> JwtSigningAlgorithm {
+        match &self.active_key {
+            SigningBackend::MlDsa44(_) => JwtSigningAlgorithm::MlDsa44,
+            SigningBackend::Rs256(_) => JwtSigningAlgorithm::Rs256,
+        }
     }
 
     pub fn validate_id_token(
@@ -229,22 +417,39 @@ impl Rs256JwtService {
         &self.jwks_etag
     }
 
+    /// Legacy RSA accessor. For a service with configurable algorithms, use
+    /// the algorithm-specific optional accessors instead.
     pub fn active_public_key_config(&self) -> RsaPublicKeyConfig {
-        let key = self
-            .verification_keys
-            .iter()
-            .find(|key| key.key_id == self.active_key_id)
-            .expect("the active key is always in the verification key ring");
-        RsaPublicKeyConfig {
+        self.active_rsa_public_key_config()
+            .expect("active_public_key_config is the legacy RSA accessor")
+    }
+
+    pub fn active_rsa_public_key_config(&self) -> Option<RsaPublicKeyConfig> {
+        let VerificationBackend::Rs256(keys) = &self.verification_keys else {
+            return None;
+        };
+        let key = keys.iter().find(|key| key.key_id == self.active_key_id)?;
+        Some(RsaPublicKeyConfig {
             key_id: key.key_id.clone(),
             modulus: Base64UrlUnpadded::encode_string(&key.modulus),
             exponent: Base64UrlUnpadded::encode_string(&key.exponent),
-        }
+        })
+    }
+
+    pub fn active_ml_dsa_public_key_config(&self) -> Option<MlDsaPublicKeyConfig> {
+        let VerificationBackend::MlDsa44(keys) = &self.verification_keys else {
+            return None;
+        };
+        let (key_id, key) = keys.iter().find(|(kid, _)| kid == &self.active_key_id)?;
+        Some(MlDsaPublicKeyConfig {
+            key_id: key_id.clone(),
+            public_key: Base64UrlUnpadded::encode_string(&key.encode()),
+        })
     }
 
     fn sign<T: Serialize>(&self, claims: &T) -> Result<SecretString, TokenError> {
         let header = JwtHeader {
-            alg: "RS256",
+            alg: self.algorithm().name(),
             typ: "JWT",
             kid: &self.active_key_id,
         };
@@ -252,20 +457,33 @@ impl Rs256JwtService {
             .map_err(|_| TokenError::IssuerRejected("serialize JWT header failed".to_string()))?;
         let claims = serde_json::to_vec(claims)
             .map_err(|_| TokenError::IssuerRejected("serialize JWT claims failed".to_string()))?;
-        let signing_input = format!(
-            "{}.{}",
-            Base64UrlUnpadded::encode_string(&header),
-            Base64UrlUnpadded::encode_string(&claims)
-        );
-        let mut signature = vec![0_u8; self.active_key.public().modulus_len()];
-        self.active_key
-            .sign(
-                &signature::RSA_PKCS1_SHA256,
-                &SystemRandom::new(),
-                signing_input.as_bytes(),
-                &mut signature,
-            )
-            .map_err(|_| TokenError::IssuerRejected("sign JWT failed".to_string()))?;
+        let header = Base64UrlUnpadded::encode_string(&header);
+        let claims = Base64UrlUnpadded::encode_string(&claims);
+        if header.len() > MAX_JWT_PART_BYTES || claims.len() > MAX_JWT_PART_BYTES {
+            return Err(TokenError::IssuerRejected(
+                "JWT claims exceed size limit".into(),
+            ));
+        }
+        let signing_input = format!("{header}.{claims}");
+        let signature = match &self.active_key {
+            SigningBackend::MlDsa44(key) => {
+                let signature: Signature<MlDsa44> = key
+                    .try_sign(signing_input.as_bytes())
+                    .map_err(|_| TokenError::IssuerRejected("sign JWT failed".to_string()))?;
+                signature.encode().to_vec()
+            }
+            SigningBackend::Rs256(key) => {
+                let mut signature = vec![0_u8; key.public().modulus_len()];
+                key.sign(
+                    &signature::RSA_PKCS1_SHA256,
+                    &SystemRandom::new(),
+                    signing_input.as_bytes(),
+                    &mut signature,
+                )
+                .map_err(|_| TokenError::IssuerRejected("sign JWT failed".to_string()))?;
+                signature
+            }
+        };
         Ok(SecretString::new(format!(
             "{signing_input}.{}",
             Base64UrlUnpadded::encode_string(&signature)
@@ -288,28 +506,34 @@ impl Rs256JwtService {
             return None;
         }
         let header: OwnedJwtHeader = decode_json_part(header_part)?;
-        if header.alg != "RS256" || header.typ != "JWT" || header.kid.is_empty() {
+        if header.alg != self.algorithm().name() || header.typ != "JWT" || header.kid.is_empty() {
             return None;
         }
-        let key = self
-            .verification_keys
-            .iter()
-            .find(|key| key.key_id == header.kid)?;
         let signature = decode_canonical(signature_part)?;
-        if signature.len() != key.modulus.len() {
-            return None;
-        }
         let signing_input = format!("{header_part}.{claims_part}");
-        PublicKeyComponents {
-            n: key.modulus.as_slice(),
-            e: key.exponent.as_slice(),
+        match &self.verification_keys {
+            VerificationBackend::MlDsa44(keys) => {
+                let (_, key) = keys.iter().find(|(kid, _)| kid == &header.kid)?;
+                let signature = Signature::<MlDsa44>::try_from(signature.as_slice()).ok()?;
+                key.verify(signing_input.as_bytes(), &signature).ok()?;
+            }
+            VerificationBackend::Rs256(keys) => {
+                let key = keys.iter().find(|key| key.key_id == header.kid)?;
+                if signature.len() != key.modulus.len() {
+                    return None;
+                }
+                PublicKeyComponents {
+                    n: key.modulus.as_slice(),
+                    e: key.exponent.as_slice(),
+                }
+                .verify(
+                    &signature::RSA_PKCS1_2048_8192_SHA256,
+                    signing_input.as_bytes(),
+                    &signature,
+                )
+                .ok()?;
+            }
         }
-        .verify(
-            &signature::RSA_PKCS1_2048_8192_SHA256,
-            signing_input.as_bytes(),
-            &signature,
-        )
-        .ok()?;
         decode_json_part(claims_part)
     }
 }
@@ -326,7 +550,7 @@ fn scope_allowed(requested: &str, allowed: &str) -> bool {
         .all(|scope| allowed.split_whitespace().any(|a| a == scope))
 }
 
-impl AccessTokenIssuer for Rs256JwtService {
+impl AccessTokenIssuer for JwtService {
     fn issue_access_token(
         &self,
         tenant_id: &str,
@@ -365,7 +589,7 @@ impl AccessTokenIssuer for Rs256JwtService {
         )
     }
 }
-impl ScopedAccessTokenIssuer for Rs256JwtService {
+impl ScopedAccessTokenIssuer for JwtService {
     fn issue_scoped_access_token(
         &self,
         tenant_id: &str,
@@ -440,7 +664,7 @@ impl ScopedAccessTokenIssuer for Rs256JwtService {
     }
 }
 
-impl AccessTokenValidator for Rs256JwtService {
+impl AccessTokenValidator for JwtService {
     fn validate_access_token(
         &self,
         token: &str,
@@ -483,7 +707,7 @@ impl AccessTokenValidator for Rs256JwtService {
     }
 }
 
-impl IdTokenIssuer for Rs256JwtService {
+impl IdTokenIssuer for JwtService {
     fn issue_id_token(&self, claims: &IdTokenClaims) -> Result<SecretString, TokenError> {
         let issued_at = unix_secs(claims.issued_at)?;
         let expires_at = unix_secs(claims.expires_at)?;
@@ -517,7 +741,7 @@ impl IdTokenIssuer for Rs256JwtService {
     }
 }
 
-impl TokenIssuer for Rs256JwtService {
+impl TokenIssuer for JwtService {
     fn issue_session_tokens(
         &self,
         tenant_id: &str,
@@ -570,7 +794,7 @@ impl TokenIssuer for Rs256JwtService {
     }
 }
 
-impl OidcMetadataService for Rs256JwtService {
+impl OidcMetadataService for JwtService {
     fn jwks_document(&self) -> Result<JwksDocument, ServiceError> {
         Ok(self.jwks.clone())
     }
@@ -713,6 +937,28 @@ fn public_jwk(key: &RsaPublicKey) -> JsonWebKey {
     }
 }
 
+pub(crate) fn ml_dsa_thumbprint(public: &str) -> String {
+    let canonical = serde_json::json!({"alg":"ML-DSA-44","kty":"AKP","pub":public});
+    // Explicit member order for RFC 7638, independent of serde_json feature unification.
+    let canonical = format!(
+        r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":{}}}"#,
+        canonical["pub"]
+    );
+    Base64UrlUnpadded::encode_string(&Sha256::digest(canonical.as_bytes()))
+}
+
+fn ml_dsa_etag(jwks: &JwksDocument) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"embedded-idp-jwks-ml-dsa-44-v1");
+    for key in &jwks.keys {
+        hash.update(key.key_id.as_bytes());
+    }
+    format!(
+        "\"sha256-{}\"",
+        Base64UrlUnpadded::encode_string(&hash.finalize())
+    )
+}
+
 fn jwks_etag(keys: &[RsaPublicKey]) -> String {
     let canonical = keys
         .iter()
@@ -785,11 +1031,11 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
 
-    fn service() -> Rs256JwtService {
+    fn service() -> JwtService {
         let private_key_der =
             Base64::decode_vec(include_str!("../tests/fixtures/rsa_3072_key_1.pk8.b64").trim())
                 .unwrap();
-        Rs256JwtService::new(
+        JwtService::new(
             ProductionJwtConfig {
                 issuer: "https://idp.example.test".to_string(),
                 audience: "embedded-api".to_string(),
@@ -876,16 +1122,17 @@ mod tests {
             Base64UrlUnpadded::encode_string(&header),
             Base64UrlUnpadded::encode_string(&claims),
         );
-        let mut signature_bytes = vec![0_u8; service.active_key.public().modulus_len()];
-        service
-            .active_key
-            .sign(
-                &signature::RSA_PKCS1_SHA256,
-                &SystemRandom::new(),
-                signing_input.as_bytes(),
-                &mut signature_bytes,
-            )
-            .unwrap();
+        let SigningBackend::Rs256(key) = &service.active_key else {
+            panic!("expected explicit RSA fixture")
+        };
+        let mut signature_bytes = vec![0_u8; key.public().modulus_len()];
+        key.sign(
+            &signature::RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            signing_input.as_bytes(),
+            &mut signature_bytes,
+        )
+        .unwrap();
         let token = format!(
             "{signing_input}.{}",
             Base64UrlUnpadded::encode_string(&signature_bytes)

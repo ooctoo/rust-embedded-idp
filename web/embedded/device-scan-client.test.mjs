@@ -42,7 +42,7 @@ function harness(route) {
     return Response.json(result.body ?? result, { status: result.status ?? 200 });
   };
   const sessions = { async activate(input) { state.activated.push(structuredClone(input)); }, async discard(input) { state.discarded.push(structuredClone(input)); } };
-  const signer = { async signRequest({ body }) { state.signedBodies ??= []; state.signedBodies.push(body); return { key_id: b64(32), signature: b64(64) }; } };
+  const signer = { algorithm: "Ed25519", async signRequest({ body }) { state.signedBodies ??= []; state.signedBodies.push(body); return { key_id: b64(32), signature: b64(64) }; } };
   const client = (clientTarget = target) => new DeviceScanClient({ target: clientTarget, signer, store, sessions, transport });
   return { state, client, store, signer, sessions, transport };
 }
