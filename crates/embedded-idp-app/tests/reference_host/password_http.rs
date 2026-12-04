@@ -17,36 +17,16 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn cli(path: &std::path::Path, subcommand: &str, args: &[&str], db: &Db) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_embedded-idp-app"));
-    for (key, _) in env::vars().filter(|(key, _)| key.starts_with("EMBEDDED_IDP_APP_")) {
-        command.env_remove(key);
-    }
-    command
-        .arg(subcommand)
-        .arg("--config")
-        .arg(path)
-        .args(args)
-        .env("IDP_TEST_DATABASE_URI", &db.uri)
-        .output()
-        .unwrap()
-}
-
 fn install_security(config_path: &std::path::Path, db: &Db) {
     for extension in ["foundation", "runtime"] {
-        let plan = cli(
-            config_path,
-            "security-plan",
-            &["--extension", extension],
-            db,
-        );
+        let plan = db.explicit_cli(config_path, "security-plan", &["--extension", extension]);
         assert!(
             plan.status.success(),
             "{}",
             String::from_utf8_lossy(&plan.stderr)
         );
         let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
-        let apply = cli(
+        let apply = db.explicit_cli(
             config_path,
             "security-apply",
             &[
@@ -55,19 +35,13 @@ fn install_security(config_path: &std::path::Path, db: &Db) {
                 "--fingerprint",
                 plan["fingerprint"].as_str().unwrap(),
             ],
-            db,
         );
         assert!(
             apply.status.success(),
             "{}",
             String::from_utf8_lossy(&apply.stderr)
         );
-        let check = cli(
-            config_path,
-            "security-check",
-            &["--extension", extension],
-            db,
-        );
+        let check = db.explicit_cli(config_path, "security-check", &["--extension", extension]);
         assert!(
             check.status.success(),
             "{}",

@@ -9,7 +9,6 @@ use std::{
     io::{BufRead, BufReader},
     net::{SocketAddr, TcpListener},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    process::Output,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Condvar, Mutex,
@@ -347,31 +346,16 @@ fn build_runtime_config(
     (bind_port, config_path, config)
 }
 
-fn preparation_cli(path: &std::path::Path, command: &str, args: &[&str], db: &Db) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_embedded-idp-app"));
-    for (key, _) in env::vars().filter(|(key, _)| key.starts_with("EMBEDDED_IDP_APP_")) {
-        child.env_remove(key);
-    }
-    child
-        .arg(command)
-        .arg("--config")
-        .arg(path)
-        .args(args)
-        .env("IDP_TEST_DATABASE_URI", &db.uri)
-        .output()
-        .unwrap()
-}
-
 fn install_security(path: &std::path::Path, db: &Db) {
     for extension in ["foundation", "runtime"] {
-        let plan = preparation_cli(path, "security-plan", &["--extension", extension], db);
+        let plan = db.explicit_cli(path, "security-plan", &["--extension", extension]);
         assert!(
             plan.status.success(),
             "security plan failed: {}",
             String::from_utf8_lossy(&plan.stderr)
         );
         let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
-        let apply = preparation_cli(
+        let apply = db.explicit_cli(
             path,
             "security-apply",
             &[
@@ -380,14 +364,13 @@ fn install_security(path: &std::path::Path, db: &Db) {
                 "--fingerprint",
                 plan["fingerprint"].as_str().unwrap(),
             ],
-            db,
         );
         assert!(
             apply.status.success(),
             "security apply failed: {}",
             String::from_utf8_lossy(&apply.stderr)
         );
-        let check = preparation_cli(path, "security-check", &["--extension", extension], db);
+        let check = db.explicit_cli(path, "security-check", &["--extension", extension]);
         assert!(
             check.status.success(),
             "security check failed: {}",
@@ -1208,20 +1191,27 @@ fn s03_b3_recovery_http_is_opt_in_anonymous_and_revokes_credentials_in_both_mode
 }
 
 #[test]
-#[ignore = "requires explicit PostgreSQL URI and IDP_C2_BROWSER_FIXTURE=1"]
+#[ignore = "requires explicit PostgreSQL URI; external browser driving is opt-in"]
 fn c2_browser_fixture_runs_until_stop_file_and_keeps_secrets_private() {
-    assert_eq!(
-        env::var("IDP_C2_BROWSER_FIXTURE").as_deref(),
-        Ok("1"),
-        "set IDP_C2_BROWSER_FIXTURE=1 only for the isolated browser fixture"
-    );
-    let mode = match env::var("IDP_C2_MODE").as_deref() {
-        Ok("enabled") => TenancyMode::Enabled,
-        Ok("disabled") => TenancyMode::Disabled,
-        _ => panic!("IDP_C2_MODE must be enabled or disabled"),
-    };
-    assert!(env::var_os("EMBEDDED_IDP_TEST_PG_CONNECTION_URI").is_some());
+    match env::var("IDP_C2_BROWSER_FIXTURE").as_deref() {
+        Ok("1") => {
+            let mode = match env::var("IDP_C2_MODE").as_deref() {
+                Ok("enabled") => TenancyMode::Enabled,
+                Ok("disabled") => TenancyMode::Disabled,
+                _ => panic!("IDP_C2_MODE must be enabled or disabled"),
+            };
+            run_c2_browser_fixture(mode, true);
+        }
+        Err(env::VarError::NotPresent) => {
+            for mode in [TenancyMode::Disabled, TenancyMode::Enabled] {
+                run_c2_browser_fixture(mode, false);
+            }
+        }
+        _ => panic!("set IDP_C2_BROWSER_FIXTURE=1 only for the isolated browser fixture"),
+    }
+}
 
+fn run_c2_browser_fixture(mode: TenancyMode, external_browser: bool) {
     let db = Db::new(mode);
     let admin_password = format!("FixtureAdmin-{}!Aa1", Uuid::now_v7());
     let ordinary_password = format!("FixtureUser-{}!Aa1", Uuid::now_v7());
@@ -1280,16 +1270,28 @@ fn c2_browser_fixture_runs_until_stop_file_and_keeps_secrets_private() {
     );
 
     let mut host = start_host(&db, port, config, false);
-    println!(
-        "C2_BROWSER_FIXTURE_METADATA={}",
-        serde_json::to_string(&json!({
-            "metadata_file":metadata_path,
-            "management_ui":format!("{browser_origin}/console/"),
-            "business_api_one":format!("{browser_origin}/one"),
-            "business_api_two":format!("{browser_origin}/two")
-        }))
-        .unwrap()
-    );
+    for path in [&credentials_path, &metadata_path, &config_path] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    if external_browser {
+        println!(
+            "C2_BROWSER_FIXTURE_METADATA={}",
+            serde_json::to_string(&json!({
+                "metadata_file":metadata_path,
+                "management_ui":format!("{browser_origin}/console/"),
+                "business_api_one":format!("{browser_origin}/one"),
+                "business_api_two":format!("{browser_origin}/two")
+            }))
+            .unwrap()
+        );
+    } else {
+        // CI exercises real startup, private fixture files and normal stop
+        // without waiting for a separate manually launched browser driver.
+        write_private(&stop_path, b"");
+    }
 
     let deadline = Instant::now() + Duration::from_secs(20 * 60);
     let mut code_written = false;
@@ -1322,4 +1324,7 @@ fn c2_browser_fixture_runs_until_stop_file_and_keeps_secrets_private() {
         }
     }
     let _ = smtp.finish();
+    let dir = db.dir.clone();
+    drop(db);
+    assert!(!dir.exists(), "fixture files must be cleaned up on stop");
 }

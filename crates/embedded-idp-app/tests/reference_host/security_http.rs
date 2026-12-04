@@ -1,26 +1,6 @@
 use super::*;
 use base64ct::{Base64UrlUnpadded, Encoding};
 
-fn command(
-    path: &std::path::Path,
-    subcommand: &str,
-    args: &[&str],
-    db: &Db,
-) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_embedded-idp-app"));
-    for (key, _) in env::vars().filter(|(key, _)| key.starts_with("EMBEDDED_IDP_APP_")) {
-        command.env_remove(key);
-    }
-    command
-        .arg(subcommand)
-        .arg("--config")
-        .arg(path)
-        .args(args)
-        .env("IDP_TEST_DATABASE_URI", &db.uri)
-        .output()
-        .unwrap()
-}
-
 fn security_headers_request(
     host: &Host,
     method: &str,
@@ -171,7 +151,7 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
         drop(c); // Release the small fixture pool before later snapshots.
 
         let plan_args = ["--extension", "foundation"];
-        let planned = command(&config_path, "security-plan", &plan_args, &db);
+        let planned = db.explicit_cli(&config_path, "security-plan", &plan_args);
         assert!(
             planned.status.success(),
             "{}",
@@ -186,15 +166,14 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
         } else {
             "0".repeat(64)
         };
-        let wrong = command(
+        let wrong = db.explicit_cli(
             &config_path,
             "security-apply",
             &["--extension", "foundation", "--fingerprint", &wrong],
-            &db,
         );
         assert_eq!(wrong.status.code(), Some(3));
         assert_eq!(db.snapshot(), before, "wrong fingerprint has no effect");
-        let applied = command(
+        let applied = db.explicit_cli(
             &config_path,
             "security-apply",
             &[
@@ -203,35 +182,29 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
                 "--fingerprint",
                 plan["fingerprint"].as_str().unwrap(),
             ],
-            &db,
         );
         assert!(
             applied.status.success(),
             "{}",
             String::from_utf8_lossy(&applied.stderr)
         );
-        assert!(command(
-            &config_path,
-            "security-check",
-            &["--extension", "foundation"],
-            &db
-        )
-        .status
-        .success());
+        assert!(db
+            .explicit_cli(
+                &config_path,
+                "security-check",
+                &["--extension", "foundation"]
+            )
+            .status
+            .success());
 
-        let plan = command(
-            &config_path,
-            "security-plan",
-            &["--extension", "runtime"],
-            &db,
-        );
+        let plan = db.explicit_cli(&config_path, "security-plan", &["--extension", "runtime"]);
         assert!(
             plan.status.success(),
             "{}",
             String::from_utf8_lossy(&plan.stderr)
         );
         let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
-        let applied = command(
+        let applied = db.explicit_cli(
             &config_path,
             "security-apply",
             &[
@@ -240,21 +213,16 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
                 "--fingerprint",
                 plan["fingerprint"].as_str().unwrap(),
             ],
-            &db,
         );
         assert!(
             applied.status.success(),
             "{}",
             String::from_utf8_lossy(&applied.stderr)
         );
-        assert!(command(
-            &config_path,
-            "security-check",
-            &["--extension", "runtime"],
-            &db
-        )
-        .status
-        .success());
+        assert!(db
+            .explicit_cli(&config_path, "security-check", &["--extension", "runtime"])
+            .status
+            .success());
 
         let mut wrong_authority = config.clone();
         wrong_authority["runtime"]["account_security"]["authority"] =
@@ -266,16 +234,16 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
         )
         .unwrap();
         let before_invalid_configs = db.snapshot();
-        assert!(!command(
-            &wrong_authority_path,
-            "security-check",
-            &["--extension", "runtime"],
-            &db
-        )
-        .status
-        .success());
+        assert!(!db
+            .explicit_cli(
+                &wrong_authority_path,
+                "security-check",
+                &["--extension", "runtime"]
+            )
+            .status
+            .success());
         assert_eq!(
-            command(
+            db.explicit_cli(
                 &wrong_authority_path,
                 "security-apply",
                 &[
@@ -284,7 +252,6 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
                     "--fingerprint",
                     plan["fingerprint"].as_str().unwrap(),
                 ],
-                &db
             )
             .status
             .code(),
@@ -298,14 +265,10 @@ fn s03_a3_explicit_security_migration_and_revocation_routes_work_across_entries(
         assert_eq!(db.snapshot(), before_invalid_configs);
         // Startup helper writes explicit.json; restore the original CLI input.
         fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
-        assert!(command(
-            &config_path,
-            "security-check",
-            &["--extension", "runtime"],
-            &db
-        )
-        .status
-        .success());
+        assert!(db
+            .explicit_cli(&config_path, "security-check", &["--extension", "runtime"])
+            .status
+            .success());
 
         let mut missing_key = config.clone();
         missing_key["runtime"]["account_security"]["subject_key_file"] =

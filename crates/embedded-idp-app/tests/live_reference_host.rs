@@ -1314,18 +1314,42 @@ impl Db {
         self.explicit_command_from_config(config)
     }
 
+    fn explicit_app_command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_embedded-idp-app"));
+        // CI's shell wrapper exports legacy source selectors for its local
+        // test environment. Explicit JSON and its preparation commands must
+        // receive only the fixture's database reference.
+        for (key, _) in env::vars_os() {
+            let name = key.to_string_lossy();
+            if name.starts_with("EMBEDDED_IDP_APP_") || name == "EMBEDDED_IDP_COMMON_ENV_FILE" {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.env("IDP_TEST_DATABASE_URI", &self.uri);
+        cmd
+    }
+
+    fn explicit_cli(
+        &self,
+        path: &std::path::Path,
+        subcommand: &str,
+        args: &[&str],
+    ) -> std::process::Output {
+        self.explicit_app_command()
+            .arg(subcommand)
+            .arg("--config")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
     fn explicit_command_from_config(&self, config: Value) -> Command {
         let path = self.dir.join("explicit.json");
         fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_embedded-idp-app"));
-        for (key, _) in env::vars().filter(|(key, _)| {
-            key.starts_with("EMBEDDED_IDP_APP_") || key == "EMBEDDED_IDP_COMMON_ENV_FILE"
-        }) {
-            cmd.env_remove(key);
-        }
+        let mut cmd = self.explicit_app_command();
         cmd.arg("--config")
             .arg(path)
-            .env("IDP_TEST_DATABASE_URI", &self.uri)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
