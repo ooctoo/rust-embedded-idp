@@ -243,7 +243,9 @@ try {
       assert.ok(response, 'client lookup did not return a response');
       assert.equal(response.status(), status);
       assert.equal(response.headers()['x-idp-ci-injected-lookup'], injected ? String(status) : undefined);
-      assert.equal(await response.finished(), null);
+      // The UI consumes successful JSON but not error bodies. Check the
+      // success payload here; the error cases assert their distinct UI states.
+      if (status === 200) assert.equal((await response.json()).client_id, clientId);
       await settle(p);
     }
     await checked('E05.injected_read_errors', async () => {
@@ -312,6 +314,10 @@ try {
           injectedStatus = status;
           await reread(status, true);
           await drawer(p).getByText('读取客户端配置失败', { exact: true }).waitFor();
+          const expected = status === 200
+            ? '当前未能确认原客户端配置。请重新读取核对；不会自动转为登记或重复保存。'
+            : '客户端精确查询未确认，请核对服务版本与管理入口挂载。';
+          await drawer(p).getByText(expected, { exact: true }).waitFor();
           assert.equal(await drawer(p).getByText('此 ID 尚未登记', { exact: false }).count(), 0);
           assert.equal(await button(drawer(p), '核对并保存').count(), 0); assert.equal(writes, 1);
         }
