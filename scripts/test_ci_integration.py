@@ -211,6 +211,23 @@ class IntegrationRunnerTests(unittest.TestCase):
                 self.assertEqual(config["IDP_DUAL_MANAGEMENT_BROWSER"], "1")
                 self.assertEqual(config["IDP_EMBEDDED_MEMBERS_DEMO_DIR"], str(self.root / "package-host"))
 
+    def test_browser_failure_diagnostics_keep_only_known_markers_and_source_locations(self):
+        runner = ci.Runner(self.output, self.root / "playwright.mjs")
+        runner.temp_dir = self.root
+        noisy = "\n".join((
+            ci.BROWSER_CHECKS[0],
+            "TimeoutError: password=example-test-only-token",
+            "    at check (file:///private/work/scripts/check_dual_management_browser.mjs:53:19)",
+            "    at runner (file:///private/other.mjs:23:9)",
+        ))
+        with patch.object(runner, "run_command", side_effect=[(0, ""), (101, noisy)]):
+            runner.run_multi_tenant_browser()
+        self.assertEqual(runner.browser_status, "failed")
+        self.assertEqual(runner.browser_diagnostics, {
+            "passedChecks": [ci.BROWSER_CHECKS[0]],
+            "sourceLocations": ["scripts/check_dual_management_browser.mjs:53:19"],
+        })
+
     def test_owned_command_timeout_is_bounded(self):
         temporary = Path(tempfile.mkdtemp(prefix="ci-timeout-check-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(temporary, ignore_errors=True))

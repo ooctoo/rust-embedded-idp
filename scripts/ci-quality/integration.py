@@ -32,6 +32,11 @@ BROWSER_CHECKS = (
     "PASS embedded tenant member search, pause/restore, role grant/revoke and stale-scope isolation",
     "PASS shared browser: independent platform/tenant login, restore and logout; host detail stays cleared",
 )
+BROWSER_FRAME = re.compile(
+    r"(scripts/(?:check_multi_tenant_management_ui|check_embedded_member_directory|"
+    r"check_dual_management_browser)\.mjs|"
+    r"crates/embedded-idp-app/tests/reference_host/multi_tenant_management\.rs):([1-9]\d{0,4}):([1-9]\d{0,3})"
+)
 OWNER_LABEL = "ci.integration.owner"
 COMMAND_TIMEOUT_SECONDS = 18 * 60
 STARTUP_TIMEOUT_SECONDS = 120
@@ -57,6 +62,7 @@ class Runner:
         self.output_dir = output_dir
         self.playwright = playwright
         self.browser_status = "not_requested" if playwright is None else "not_run"
+        self.browser_diagnostics: dict = {}
         self.started = datetime.now(timezone.utc)
         self.started_monotonic = time.monotonic()
         self.phase = "preflight"
@@ -363,10 +369,19 @@ class Runner:
                  "IDP_EMBEDDED_MEMBERS_DEMO_DIR": str(demo), "IDP_DUAL_MANAGEMENT_BROWSER": "1"},
         )
         summaries = self.parse_test_summaries(output)
+        passed = [marker for marker in BROWSER_CHECKS if marker in output.splitlines()]
+        # Keep raw browser/fixture logs private. Diagnostics contain only
+        # built-in pass labels and locations in the fixed source allowlist.
+        self.browser_diagnostics = {
+            "passedChecks": passed,
+            "sourceLocations": list(dict.fromkeys(
+                ":".join(frame) for frame in BROWSER_FRAME.findall(output)
+            ))[:8],
+        }
         if code != 0:
             self.fail(f"multi-tenant browser regression failed (exit {code})")
         elif (len(summaries) != 1 or summaries[0]["passed"] != 1 or summaries[0]["failed"]
-              or summaries[0]["ignored"] or not set(BROWSER_CHECKS).issubset(output.splitlines())):
+              or summaries[0]["ignored"] or len(passed) != len(BROWSER_CHECKS)):
             self.fail("multi-tenant Rust test or one or more browser checks did not execute")
         else:
             self.browser_status = "passed"
@@ -462,6 +477,7 @@ class Runner:
             "runtime": self.runtime,
             "testTargets": self.test_summaries,
             "multiTenantBrowser": self.browser_status,
+            "multiTenantBrowserDiagnostics": self.browser_diagnostics,
             "checks": self.command_records,
             "cleanup": "confirmed" if self.cleanup_confirmed else "not_confirmed",
             "ownedCommandGroups": "confirmed" if self.command_groups_confirmed else "not_confirmed",

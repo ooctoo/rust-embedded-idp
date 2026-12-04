@@ -22,7 +22,9 @@ assert.equal(JSON.parse(await readFile(packagePath)).version,
 const { chromium } = await import(pathToFileURL(fixturePath).href);
 const executablePath = process.env.IDP_MULTI_TENANT_CHROMIUM;
 const browser = await chromium.launch({
-  headless: true, timeout: 15000, ...(executablePath ? { executablePath } : { channel: 'chromium' }),
+  // Use the locked Chromium headless shell both locally and in the CI
+  // integration lane. The separate E2E lane still uses full Chromium.
+  headless: true, timeout: 15000, ...(executablePath ? { executablePath } : {}),
 });
 const exact = (scope, role, name) => scope.getByRole(role, { name, exact: true });
 const button = (scope, name) => scope.getByRole('button', {

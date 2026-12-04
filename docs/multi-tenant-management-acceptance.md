@@ -52,7 +52,7 @@ A 的结果必须为拒绝 → 允许 → 拒绝，B 始终拒绝且不出现这
 
 ```sh
 pnpm --dir scripts/n2-ci install --frozen-lockfile --ignore-scripts --config.engine-strict=true
-pnpm --dir scripts/n2-ci exec playwright install --no-shell chromium
+pnpm --dir scripts/n2-ci exec playwright install --only-shell chromium
 export IDP_MULTI_TENANT_PLAYWRIGHT_PATH="$PWD/scripts/n2-ci/node_modules/playwright/index.mjs"
 # 如 node 不在 PATH 中，可设置 IDP_MULTI_TENANT_NODE；重复运行上面的 cargo test。
 ```
@@ -102,6 +102,8 @@ Playwright 验收。额外设置 `IDP_DUAL_MANAGEMENT_BROWSER=1` 后，夹具会
 SDK tarball，执行 Chromium 成员管理和双入口回归。三个浏览器检查都需报告成功，
 仅通过 Rust 测试而未执行浏览器不能让此门槛通过。结果记录在 integration artifact 的
 `multiTenantBrowser` 字段；本地不带浏览器选项时为 `not_requested`。
+此门槛使用锁定版本的 Chromium headless shell；独立 E2E 工作仍使用完整 Chromium。
+失败诊断只保留固定检查名和仓库内测试源码位置，原始日志不公开。
 
 本地有 Docker、预装固定版本 PostgreSQL 镜像及锁定 Chromium 时，可运行同一门槛：
 
