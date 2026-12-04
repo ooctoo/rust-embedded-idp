@@ -94,3 +94,20 @@ Playwright 验收。额外设置 `IDP_DUAL_MANAGEMENT_BROWSER=1` 后，夹具会
 
 回环验收证明应用装配和浏览器行为，不替代目标域名、反向代理、HTTPS / Secure Cookie、
 实际强认证、真实 SMTP 或私有实例的运行验收。日志仅报告断言，不保存 Cookie 或凭证。
+
+
+### GitHub Actions
+
+`integration` 继续执行原有 PostgreSQL/HTTP 测试，之后用独立 React 宿主安装本次构建的
+SDK tarball，执行 Chromium 成员管理和双入口回归。三个浏览器检查都需报告成功，
+仅通过 Rust 测试而未执行浏览器不能让此门槛通过。结果记录在 integration artifact 的
+`multiTenantBrowser` 字段；本地不带浏览器选项时为 `not_requested`。
+
+本地有 Docker、预装固定版本 PostgreSQL 镜像及锁定 Chromium 时，可运行同一门槛：
+
+```sh
+scripts/run_ci_integration.sh --output-dir /tmp/idp-integration-new-run \
+  --multi-tenant-playwright scripts/n2-ci/node_modules/playwright/index.mjs
+```
+
+该门槛在临时库上运行，不证明已有部署数据的升级或私有环境验收。

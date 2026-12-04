@@ -66,7 +66,7 @@ jobs:
   integration:
     needs: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -79,9 +79,16 @@ jobs:
       - name: Install disposable database image
         timeout-minutes: 5
         run: docker pull postgres:18.6-bookworm
-      - name: Run isolated real database and HTTP tests
-        timeout-minutes: 22
-        run: scripts/run_ci_integration.sh --output-dir "$RUNNER_TEMP/ci-integration"
+      - name: Install locked browser tools for multi-tenant acceptance
+        timeout-minutes: 8
+        run: |
+          pnpm --dir scripts/n2-ci install --frozen-lockfile --ignore-scripts --config.engine-strict=true
+          pnpm --dir scripts/n2-ci exec playwright install --with-deps --no-shell chromium
+      - name: Run isolated real database, HTTP and multi-tenant browser tests
+        timeout-minutes: 27
+        run: |
+          scripts/run_ci_integration.sh --output-dir "$RUNNER_TEMP/ci-integration" \
+            --multi-tenant-playwright scripts/n2-ci/node_modules/playwright/index.mjs
       - name: Preserve integration summary
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

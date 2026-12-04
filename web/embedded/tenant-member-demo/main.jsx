@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { ManagementClient, TenantMemberDirectory, TenantMemberActions } from "../dist/admin.js";
-import "../dist/admin.css";
+import { ManagementClient, TenantMemberDirectory, TenantMemberActions } from "@embedded-idp/react/admin";
+import "@embedded-idp/react/admin/style.css";
 
 const cookieDemo = location.hostname === "127.0.0.1" && new URLSearchParams(location.search).get("cookies") === "1";
 const client = new ManagementClient("/api", { mode: cookieDemo ? "cookie" : "token" });

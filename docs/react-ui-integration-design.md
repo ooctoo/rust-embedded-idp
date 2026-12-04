@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `web/management` | 管理登录、租户目标选择、租户/成员/角色/权限、账号、设备、会话、客户端、审计与权限诊断 | React 19、Ant Design 5 |
 | `@embedded-idp/react` | 业务登录、固定/选择租户、当前身份与本人角色 | 宿主 React 19；局部 CSS，无 Ant Design |
-| `@embedded-idp/react/admin` | 可嵌入的权限目录组件及管理客户端 | 宿主 React 19、Ant Design 5、React 19 兼容补丁 |
+| `@embedded-idp/react/admin` | 可嵌入的权限目录、租户成员目录与操作组件，以及管理客户端 | 宿主 React 19、Ant Design 5、React 19 兼容补丁 |
 
 ## 身份和安全边界
 
@@ -105,11 +105,12 @@ export function Members({ client, tenant, openAccount }: {
 先 `pnpm --dir web build`，再执行：
 
 ```sh
-pnpm --dir web exec vite build embedded/tenant-member-demo \
-  --base /__idp-embedded-demo/ --outDir /tmp/idp-embedded-members-demo
+scripts/build_react_package_host.sh /tmp/idp-embedded-members-demo
 ```
 
-示例使用已构建的管理组件包，供隔离测试，不代表已部署。浏览器验收时设置
+脚本将已构建的组件打成 tarball，在仓库外的临时项目安装，使用独立锁文件验证公开入口、声明与样式，
+用宿主 React 做渲染检查，并从同一安装构建成员页。无须 npm 发布，也不会读取仓库内的源码入口。
+使用一个尚未存在的输出目录；该目录包含浏览器验收所需的静态产物，供隔离测试，不代表已部署。浏览器验收时设置
 `IDP_EMBEDDED_MEMBERS_DEMO_DIR` 为该产物绝对路径，并按
 [管理实库验收](multi-tenant-management-acceptance.md) 启用 Playwright，复用双租户真实 API。
 

@@ -184,6 +184,33 @@ class IntegrationRunnerTests(unittest.TestCase):
         self.assertIn("expected exactly 10", evidence["failure"])
         self.assertEqual(evidence["cleanup"], "confirmed")
 
+    def test_requested_browser_module_missing_fails_before_starting_database(self):
+        result = subprocess.run(
+            [sys.executable, str(RUNNER_PATH), "--output-dir", str(self.output),
+             "--multi-tenant-playwright", str(self.root / "missing.mjs")],
+            cwd=ROOT, env=self.environment, text=True, capture_output=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Playwright module is missing", self.result()["failure"])
+        self.assertEqual(self.result()["multiTenantBrowser"], "not_run")
+        self.assertFalse(self.state.exists())
+
+    def test_browser_gate_rejects_missing_subcheck_even_with_one_rust_pass(self):
+        summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+        for markers, expected in ((ci.BROWSER_CHECKS[:-1], "failed"), (ci.BROWSER_CHECKS, "passed")):
+            with self.subTest(expected=expected):
+                runner = ci.Runner(self.output, self.root / "playwright.mjs")
+                runner.temp_dir = self.root
+                with patch.object(runner, "run_command", side_effect=[
+                    (0, ""), (0, "\n".join((*markers, summary))),
+                ]) as command:
+                    runner.run_multi_tenant_browser()
+                self.assertEqual(runner.browser_status, expected)
+                self.assertEqual(runner.failure is None, expected == "passed")
+                config = command.call_args.kwargs["env"]
+                self.assertEqual(config["IDP_DUAL_MANAGEMENT_BROWSER"], "1")
+                self.assertEqual(config["IDP_EMBEDDED_MEMBERS_DEMO_DIR"], str(self.root / "package-host"))
+
     def test_owned_command_timeout_is_bounded(self):
         temporary = Path(tempfile.mkdtemp(prefix="ci-timeout-check-"))
         self.addCleanup(lambda: __import__("shutil").rmtree(temporary, ignore_errors=True))

@@ -31,7 +31,7 @@ const button = (scope, name) => scope.getByRole('button', {
 });
 const errors = [];
 try {
-  // The ProTable is loaded only on the platform tenants page.
+  // The ProCard is loaded only on the platform tenants page.
   for (const width of [1440, 390]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
     const page = await context.newPage();

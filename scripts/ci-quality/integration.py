@@ -24,6 +24,14 @@ from n2_ci_runtime import run_bounded
 
 
 IMAGE = "postgres:18.6-bookworm"
+MULTI_TENANT_TEST = (
+    "multi_tenant_management::shared_account_membership_and_permissions_are_isolated_between_products"
+)
+BROWSER_CHECKS = (
+    "PASS tenant role grant, authorization, revocation and isolation in Chromium",
+    "PASS embedded tenant member search, pause/restore, role grant/revoke and stale-scope isolation",
+    "PASS shared browser: independent platform/tenant login, restore and logout; host detail stays cleared",
+)
 OWNER_LABEL = "ci.integration.owner"
 COMMAND_TIMEOUT_SECONDS = 18 * 60
 STARTUP_TIMEOUT_SECONDS = 120
@@ -45,8 +53,10 @@ class RunInterrupted(Exception):
 
 
 class Runner:
-    def __init__(self, output_dir: Path):
+    def __init__(self, output_dir: Path, playwright: Path | None = None):
         self.output_dir = output_dir
+        self.playwright = playwright
+        self.browser_status = "not_requested" if playwright is None else "not_run"
         self.started = datetime.now(timezone.utc)
         self.started_monotonic = time.monotonic()
         self.phase = "preflight"
@@ -69,7 +79,8 @@ class Runner:
         self.command_env = {**os.environ, "CARGO_TERM_COLOR": "never"}
         # Do not let a developer shell or CI secret override the disposable test target.
         for name in list(self.command_env):
-            if name.startswith("EMBEDDED_IDP_") or name.startswith("PG"):
+            if name.startswith(("EMBEDDED_IDP_", "PG", "IDP_MULTI_TENANT_", "IDP_DUAL_MANAGEMENT_",
+                                "IDP_EMBEDDED_MEMBERS_")):
                 self.command_env.pop(name, None)
         for name in ("IDP_UI_PROFILE", "IDP_N2_DEADLINE", "IDP_N2_PROCESS_REGISTRY"):
             self.command_env.pop(name, None)
@@ -331,6 +342,35 @@ class Runner:
             })
         return summaries
 
+    def run_multi_tenant_browser(self) -> None:
+        self.phase = "multi_tenant_browser"
+        self.browser_status = "failed"
+        demo = self.temp_dir / "package-host"
+        code, _ = self.run_command(
+            "build-independent-react-package-host",
+            ["bash", str(ROOT / "scripts/build_react_package_host.sh"), str(demo)],
+            timeout=240,
+        )
+        if code != 0:
+            self.fail(f"independent React package host failed (exit {code})")
+            return
+        code, output = self.run_command(
+            "multi-tenant-browser",
+            ["cargo", "test", "--locked", "-p", "embedded-idp-app", "--test", "live_reference_host",
+             MULTI_TENANT_TEST, "--", "--exact", "--ignored", "--nocapture", "--test-threads=1"],
+            timeout=180,
+            env={**self.command_env, "IDP_MULTI_TENANT_PLAYWRIGHT_PATH": str(self.playwright),
+                 "IDP_EMBEDDED_MEMBERS_DEMO_DIR": str(demo), "IDP_DUAL_MANAGEMENT_BROWSER": "1"},
+        )
+        summaries = self.parse_test_summaries(output)
+        if code != 0:
+            self.fail(f"multi-tenant browser regression failed (exit {code})")
+        elif (len(summaries) != 1 or summaries[0]["passed"] != 1 or summaries[0]["failed"]
+              or summaries[0]["ignored"] or not set(BROWSER_CHECKS).issubset(output.splitlines())):
+            self.fail("multi-tenant Rust test or one or more browser checks did not execute")
+        else:
+            self.browser_status = "passed"
+
     def execute(self) -> int:
         output_dir_ready = False
         try:
@@ -342,7 +382,9 @@ class Runner:
             self.log_path.touch(mode=0o600)
             output_dir_ready = True
             missing = self.dependencies()
-            if missing:
+            if self.playwright is not None and not self.playwright.is_file():
+                self.fail("the requested Playwright module is missing")
+            elif missing:
                 self.fail("missing required command(s): " + ", ".join(missing))
             else:
                 self.create_private_inputs()
@@ -372,7 +414,10 @@ class Runner:
                              for item in self.test_summaries):
                         self.fail("one or more live test targets had failures, no passes, or ignored cases")
                     else:
-                        self.phase = "complete"
+                        if self.playwright is not None:
+                            self.run_multi_tenant_browser()
+                        if self.failure is None:
+                            self.phase = "complete"
         except Exception as error:  # Keep artifact and ownership cleanup on every unexpected failure.
             self.fail(f"runner error: {type(error).__name__}")
         finally:
@@ -416,6 +461,7 @@ class Runner:
             "sourceSha": self.source_sha,
             "runtime": self.runtime,
             "testTargets": self.test_summaries,
+            "multiTenantBrowser": self.browser_status,
             "checks": self.command_records,
             "cleanup": "confirmed" if self.cleanup_confirmed else "not_confirmed",
             "ownedCommandGroups": "confirmed" if self.command_groups_confirmed else "not_confirmed",
@@ -436,9 +482,12 @@ def default_output() -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the real Postgres integration suite in an owned Docker container.")
     parser.add_argument("--output-dir", type=Path, help="new or empty directory for public result JSON and private diagnostic log")
+    parser.add_argument("--multi-tenant-playwright", type=Path,
+                        help="run the additional multi-tenant browser gate using this locked Playwright module")
     arguments = parser.parse_args(argv)
     output_dir = (arguments.output_dir or default_output()).expanduser().absolute()
-    runner = Runner(output_dir)
+    playwright = arguments.multi_tenant_playwright
+    runner = Runner(output_dir, playwright.expanduser().absolute() if playwright else None)
     def handle_signal(signum, _frame):
         runner.fail(f"runner interrupted by signal {signum}")
         if not runner.cleaning_up:
