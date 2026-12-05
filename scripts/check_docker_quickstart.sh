@@ -28,10 +28,10 @@ trap 'exit 1' HUP INT TERM
 email=docker-smoke@example.test
 password=DockerSmoke-only-fixture-218
 printf '%s\n' "$password" | scripts/docker_quickstart.sh "$email"
-if [[ -n "$(docker compose -f compose.yaml port db 5432 2>/dev/null || true)" ]]; then
-    echo "PostgreSQL must not publish a host port." >&2
-    exit 1
-fi
+db_container="$(docker compose -f compose.yaml ps -q db)"
+[[ -n "$db_container" ]]
+docker inspect --format '{{json .HostConfig.PortBindings}}' "$db_container" \
+    | python3 -c 'import json,sys; assert not json.load(sys.stdin), "PostgreSQL must not publish a host port"'
 verify() {
     IDP_SMOKE_PASSWORD="$password" python3 - "$email" "$test_dir/jwks.json" "$1" <<'PY'
 import json
