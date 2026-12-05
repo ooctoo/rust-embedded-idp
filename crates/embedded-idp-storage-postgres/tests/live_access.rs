@@ -744,7 +744,7 @@ fn schema_inspection_ignores_unrelated_concurrent_ddl() {
                 inspection_errors.push(format!("target schema inspection failed: {error:?}"))
             }
         }
-        let migrated = (|| -> Result<(), postgres::Error> {
+        let migrated = (|| -> Result<(), embedded_idp_storage_postgres::PgError> {
             let mut transaction = migration_client.transaction()?;
             transaction.execute(
                 "select set_config('embedded_idp.scan_origin_closure_schema',$1,true)",

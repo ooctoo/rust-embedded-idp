@@ -5,6 +5,10 @@ integration checks. It is not a production identity platform. A production host
 must own rate limits, signing-key rotation, device-admission policy, deployment
 operations, and its other security controls.
 
+For a local container-based trial without a host Rust or Node toolchain, use
+the [Docker Compose quickstart](docker-quickstart.md). It provides an isolated
+Enabled-mode database and console.
+
 ## Prepare a local mode
 
 The reference host has two independent local modes, `disabled` and `enabled`.

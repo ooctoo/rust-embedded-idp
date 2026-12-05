@@ -1,8 +1,26 @@
+mod self_sessions;
+pub use self_sessions::{management_self_session_router, self_session_router};
+mod self_session_revocation;
+pub use self_session_revocation::{
+    management_self_session_revocation_router, self_session_revocation_router,
+};
+mod self_password_change;
+pub use self_password_change::{
+    management_self_password_change_router, self_password_change_router,
+};
+mod password_recovery;
+pub use password_recovery::{
+    browser_password_recovery_router, management_password_recovery_router, password_recovery_router,
+};
 mod http_transport;
 pub use http_transport::HttpTransportPolicy;
+mod registration_email_http;
+pub use registration_email_http::{registration_email_router, RegistrationEmailHttpConfig};
 mod browser_session;
 pub use browser_session::{
-    browser_session_router, BrowserSessionClientConfig, BrowserSessionHttpConfig,
+    browser_self_password_change_router, browser_self_session_revocation_router,
+    browser_self_session_router, browser_session_router, BrowserSessionClientConfig,
+    BrowserSessionHttpConfig,
 };
 mod device_scan_login;
 pub use device_scan_login::{
@@ -233,6 +251,10 @@ fn public_routes() -> Router<EmbeddedIdpHttpState> {
         .route(OIDC_JWKS_PATH, get(jwks))
         .route(embedded_idp_core::OIDC_DISCOVERY_PATH, get(discovery))
         .layer(DefaultBodyLimit::max(AUTH_DEVICE_BODY_LIMIT_BYTES))
+        .layer(axum::middleware::from_fn_with_state(
+            AnonymousLoginBudget::default(),
+            anonymous_login::admit,
+        ))
 }
 
 fn subject_routes() -> Router<EmbeddedIdpHttpState> {
@@ -388,6 +410,10 @@ async fn login(
             }),
         )
             .into_response(),
+        Err(
+            embedded_idp_core::ServiceError::AccountPendingVerification
+            | embedded_idp_core::ServiceError::AccountDisabled,
+        ) => map_service_error(embedded_idp_core::ServiceError::InvalidCredentials),
         Err(error) => map_service_error(error),
     }
 }
@@ -1338,5 +1364,17 @@ fn binding_status(status: &embedded_idp_core::AccountDeviceBindingStatus) -> &'s
     }
 }
 
+mod registration_runtime;
+pub(crate) use registration_runtime::{anonymous_response_delay, registration_call};
+pub use registration_runtime::{
+    RegistrationEmailRequestPermit, RegistrationEmailRuntime, RegistrationEmailShutdown,
+    RegistrationEmailWorkers,
+};
+
+mod anonymous_login;
+pub use anonymous_login::{with_anonymous_login_budget, AnonymousLoginBudget};
 #[cfg(feature = "openapi")]
 pub mod openapi;
+
+mod abuse_admission;
+pub use abuse_admission::{with_abuse_admission, TrustedRequestSource};

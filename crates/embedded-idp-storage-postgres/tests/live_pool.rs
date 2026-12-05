@@ -27,7 +27,7 @@ fn adapter(schema_name: String) -> PostgresStorageAdapter {
 
 #[test]
 #[ignore = "requires EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
-fn cloned_adapters_share_a_bounded_pool_and_reuse_released_connections() {
+fn cloned_adapters_share_bounded_capacity_and_open_fresh_connections() {
     let adapter = adapter("embedded_idp_pool_test".to_string());
     let clone = adapter.clone();
     let mut first = adapter
@@ -40,7 +40,8 @@ fn cloned_adapters_share_a_bounded_pool_and_reuse_released_connections() {
 
     let started = Instant::now();
     let exhaustion = clone.connect();
-    assert!(started.elapsed().as_secs() >= 1);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(9500));
+    assert!(started.elapsed() < std::time::Duration::from_secs(11));
     assert!(matches!(exhaustion, Err(StoreError::Backend(_))));
 
     drop(first);
@@ -54,7 +55,7 @@ fn cloned_adapters_share_a_bounded_pool_and_reuse_released_connections() {
         .query_one("select pg_backend_pid()", &[])
         .expect("read reused backend id")
         .get(0);
-    assert_eq!(reused_backend_pid, first_backend_pid);
+    assert_ne!(reused_backend_pid, first_backend_pid);
 }
 
 #[test]
@@ -83,7 +84,7 @@ fn failed_legacy_cutover_releases_transaction_and_advisory_locks() {
         .query_one("select pg_backend_pid()", &[])
         .expect("read reused backend id")
         .get(0);
-    assert_eq!(reused_backend_pid, first_backend_pid);
+    assert_ne!(reused_backend_pid, first_backend_pid);
     let no_advisory_locks: bool = reused
         .query_one(
             "select not exists (select 1 from pg_locks where locktype = 'advisory' and pid = pg_backend_pid())",
@@ -100,4 +101,22 @@ fn failed_legacy_cutover_releases_transaction_and_advisory_locks() {
     reused
         .query_one("select pg_advisory_unlock(hashtext($1))", &[&lock_key])
         .unwrap();
+}
+
+#[test]
+#[ignore = "requires EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn generic_transport_preserves_stricter_host_readonly_probe_limits() {
+    let mut config = adapter("embedded_idp_pool_test".into()).config().clone();
+    let uri = &mut config.connection.connection_uri;
+    uri.push(if uri.contains('?') { '&' } else { '?' });
+    uri.push_str("options=-c%20default_transaction_read_only%3Don%20-c%20statement_timeout%3D1000%20-c%20lock_timeout%3D500");
+    let adapter = PostgresStorageAdapter::new(config).unwrap();
+    let mut client = adapter.connect().unwrap();
+    let protected: bool = client.query_one(
+        "select current_setting('default_transaction_read_only')='on' and current_setting('statement_timeout')::interval=interval '1 second' and current_setting('lock_timeout')::interval=interval '500 milliseconds'", &[]
+    ).unwrap().get(0);
+    assert!(
+        protected,
+        "generic defaults must preserve stricter trusted Host options"
+    );
 }

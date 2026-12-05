@@ -419,7 +419,7 @@ fn absent_schema_requires_database_create_and_retains_legacy_creation_path() {
 
 #[test]
 #[ignore = "requires disposable EMBEDDED_IDP_TEST_PG_CONNECTION_URI with role management"]
-fn object_conflicts_roll_back_catalogs_and_release_pooled_transaction_and_lock() {
+fn object_conflicts_roll_back_catalogs_and_release_setup_lease_and_lock() {
     for mode in [TenancyMode::Disabled, TenancyMode::Enabled] {
         for conflict in [
             "create table __S__.accounts(id int)",
@@ -436,12 +436,6 @@ fn object_conflicts_roll_back_catalogs_and_release_pooled_transaction_and_lock()
                     .batch_execute(&conflict.replace("__S__", &f.schema))
                     .unwrap();
                 let before = f.snapshot();
-                let pid: i32 = adapter
-                    .connect()
-                    .unwrap()
-                    .query_one("select pg_backend_pid()", &[])
-                    .unwrap()
-                    .get(0);
                 assert!(
                     adapter.initialize_access_schema(mode, &catalog()).is_err(),
                     "conflict was accepted: {conflict}"
@@ -451,16 +445,26 @@ fn object_conflicts_roll_back_catalogs_and_release_pooled_transaction_and_lock()
                     "rollback changed pre-existing catalog: {conflict}"
                 );
                 f.assert_host();
-                let mut reused = adapter.connect().unwrap();
-                assert_eq!(
-                    reused
-                        .query_one("select pg_backend_pid()", &[])
-                        .unwrap()
-                        .get::<_, i32>(0),
-                    pid
-                );
-                assert!(!reused.query_one("select exists(select 1 from pg_locks where locktype='advisory' and pid=pg_backend_pid())", &[]).unwrap().get::<_, bool>(0));
-                drop(reused);
+                // The transport now gives each operation a fresh physical
+                // lease. Check the failed setup connection actually closes;
+                // the next connection cannot prove that by its own PID/locks.
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    let owned: i64 = f.admin.query_one(
+                        "select count(*) from pg_stat_activity where application_name=$1 and usename=$2",
+                        &[&f.schema, &f.roles[0]],
+                    ).unwrap().get(0);
+                    if owned == 0 {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "setup left an owned backend: {conflict}");
+                    thread::sleep(Duration::from_millis(20));
+                }
+                // The fixture limits the adapter to one connection; this also
+                // requires the failed setup to return its capacity permit.
+                let mut fresh = adapter.connect().unwrap();
+                assert_eq!(fresh.query_one("select 1::integer", &[]).unwrap().get::<_, i32>(0), 1);
+                drop(fresh);
                 let mut tx = f.admin.transaction().unwrap();
                 assert!(
                     tx.query_one(

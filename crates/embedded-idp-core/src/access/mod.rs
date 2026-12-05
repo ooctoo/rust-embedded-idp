@@ -5,6 +5,18 @@
 //! PostgreSQL adapters live in storage; constructing these services does not
 //! automatically mount HTTP routes or enable tenant-aware device flows.
 
+mod self_sessions;
+pub use self_sessions::*;
+mod self_session_revocation;
+pub use self_session_revocation::*;
+mod self_password_change;
+pub use self_password_change::*;
+mod recovery_start;
+pub use recovery_start::*;
+mod recovery_completion;
+pub use recovery_completion::*;
+mod security_outbox;
+pub use security_outbox::*;
 mod admin;
 mod authentication;
 mod bootstrap;
@@ -14,6 +26,7 @@ mod management_preparation;
 mod model;
 mod query;
 mod registration;
+mod registration_email;
 mod scan_login;
 mod service;
 mod store;
@@ -27,6 +40,7 @@ pub use management_preparation::*;
 pub use model::*;
 pub use query::*;
 pub use registration::*;
+pub use registration_email::*;
 pub use scan_login::*;
 pub use service::*;
 pub use store::*;
