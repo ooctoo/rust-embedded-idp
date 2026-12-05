@@ -120,7 +120,24 @@ uploaded. Local execution does not prove the hosted Linux runner passed.
 
 The [design](docs/ci-quality-design.md), [coverage map](docs/ci-quality-coverage.md)
 and [implementation result](docs/ci-quality-implementation-result.md) define scope
-and verification limits. No new release trigger or deployment is included.
+and verification limits. Production deployment remains outside this repository.
+
+## Releases
+
+A release PR uses the title `chore(release): publish X.Y.Z`, aligns the Rust
+workspace, lockfile and Web package versions, dates the latest changelog entry,
+and adds `docs/releases/X.Y.Z.md`. Merge it with the same squash commit title.
+The Release workflow waits for the entire main-branch CI run to succeed, checks
+out that exact tested commit, builds the Web outputs, and creates a source tag
+and GitHub Release with a Web archive and SHA-256 file. Ordinary commits and
+pull-request CI runs cannot publish. Package registries and production deployment
+are not part of this workflow.
+
+The archive includes `embedded/package.json` and `embedded/dist`, plus
+`management`, `scan-code` and a per-file SHA-256 manifest pinned to the source
+commit. Existing tags are never overwritten. A rerun skips an already published
+release only when its tag matches the same commit; an existing draft requires
+inspection before resuming.
 
 ## Scope and Crate Boundaries
 

@@ -130,16 +130,18 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
         .map_err(|_| RegistrationEmailError::Unavailable)?;
         let s = self.adapter.schema_name();
         let account=tx.query_opt(&format!("select a.id,a.status,a.registration_tenant_id,a.registration_security_revision,a.registration_invalidated_at,m.status as member_status,m.version as member_version,m.registration_invalidated_at as member_invalidated_at,(select invalidated_at from {s}.registration_email_member_tombstones t where t.tenant=$2 and t.account_id=a.id) as member_deleted_at from {s}.accounts a left join {s}.access_memberships m on m.account_id=a.id and m.tenant_id=$2 where a.email=$1"),&[&email,&self.scope.tenant]).map_err(db)?;
-        let eligible = account.as_ref().is_none_or(|a| {
-            a.get::<_, String>("status") == "pending_verification"
-                && a.get::<_, String>("registration_tenant_id") == self.scope.tenant
-                && a.get::<_, Option<String>>("member_status").as_deref() == Some("active")
-                && ctx.get::<_, i64>("accepted_at") > a.get::<_, i64>("registration_invalidated_at")
-                && ctx.get::<_, i64>("accepted_at")
-                    > a.get::<_, Option<i64>>("member_invalidated_at")
-                        .unwrap_or(i64::MAX)
-                && ctx.get::<_, i64>("accepted_at")
-                    > a.get::<_, Option<i64>>("member_deleted_at").unwrap_or(0)
+        let snapshot = account.as_ref().map(|a| {
+            registration_account_snapshot(
+                &a.get::<_, String>("status"),
+                a.get("registration_tenant_id"),
+                a.get("registration_invalidated_at"),
+            )
+        });
+        let membership = account.as_ref().map(|a| {
+            registration_membership_snapshot(
+                a.get::<_, Option<String>>("member_status").as_deref(),
+                a.get("member_invalidated_at"),
+            )
         });
         let deleted = tx
             .query_opt(
@@ -150,9 +152,14 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
                 &[&email],
             )
             .map_err(db)?;
-        let stale_email =
-            deleted.is_some_and(|row| ctx.get::<_, i64>("accepted_at") <= row.get::<_, i64>(0));
-        if !eligible || stale_email {
+        if !registration_email_can_prepare(
+            &self.scope.tenant,
+            ctx.get("accepted_at"),
+            snapshot.as_ref(),
+            membership,
+            account.as_ref().and_then(|a| a.get("member_deleted_at")),
+            deleted.as_ref().map(|row| row.get(0)),
+        ) {
             tx.execute(
                 &format!(
                     "update {} set status='suppressed' where context_id=$1 and seq=$2",

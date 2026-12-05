@@ -1,6 +1,40 @@
 use super::*;
-use embedded_idp_core::StoreError;
+use embedded_idp_core::{AccountStatus, StoreError};
 use tokio_postgres::Row;
+pub(super) fn registration_account_snapshot(
+    status: &str,
+    registration_tenant: String,
+    invalidated_at: i64,
+) -> RegistrationEmailAccountSnapshot {
+    let status = match status {
+        "pending_verification" => Some(AccountStatus::PendingVerification),
+        "active" => Some(AccountStatus::Active),
+        "disabled" => Some(AccountStatus::Disabled),
+        _ => None,
+    };
+    RegistrationEmailAccountSnapshot {
+        status,
+        registration_tenant,
+        invalidated_at,
+    }
+}
+
+pub(super) fn registration_membership_snapshot(
+    status: Option<&str>,
+    invalidated_at: Option<i64>,
+) -> RegistrationEmailMembershipSnapshot {
+    let status = match status {
+        Some("active") => Some(MembershipStatus::Active),
+        Some("suspended") => Some(MembershipStatus::Suspended),
+        Some("removed") => Some(MembershipStatus::Removed),
+        _ => None,
+    };
+    RegistrationEmailMembershipSnapshot {
+        status,
+        invalidated_at,
+    }
+}
+
 impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
     pub(super) fn table(&self, name: &str) -> String {
         format!("{}.registration_email_{name}", self.adapter.schema_name())

@@ -32,26 +32,31 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
         if checked_at >= ctx.get::<_, i64>("expires_at") {
             return Ok(false);
         }
+        let accepted_at = ctx.get("accepted_at");
         let expected: Option<Uuid> = ctx.get("bound_account");
         if let Some(a) = account {
             let aid: Uuid = a.get("id");
+            let snapshot = registration_account_snapshot(
+                &a.get::<_, String>("status"),
+                a.get("registration_tenant_id"),
+                a.get("registration_invalidated_at"),
+            );
             if expected != Some(aid)
-                || a.get::<_, String>("status") != "pending_verification"
-                || a.get::<_, String>("registration_tenant_id") != self.scope.tenant
+                || !snapshot.permits_registration(&self.scope.tenant, accepted_at)
                 || ctx.get::<_, Option<i64>>("bound_revision")
                     != Some(a.get("registration_security_revision"))
-                || ctx.get::<_, i64>("accepted_at")
-                    <= a.get::<_, i64>("registration_invalidated_at")
             {
                 return Ok(false);
             }
             let member=tx.query_opt(&format!("select status,version,registration_invalidated_at from {s}.access_memberships where tenant_id=$1 and account_id=$2 for share"),&[&self.scope.tenant,&aid]).map_err(db)?;
             if member.is_none_or(|m| {
-                m.get::<_, String>("status") != "active"
+                let snapshot = registration_membership_snapshot(
+                    Some(&m.get::<_, String>("status")),
+                    Some(m.get("registration_invalidated_at")),
+                );
+                !snapshot.permits_registration(accepted_at)
                     || Some(m.get::<_, i64>("version"))
                         != ctx.get::<_, Option<i64>>("bound_member_version")
-                    || ctx.get::<_, i64>("accepted_at")
-                        <= m.get::<_, i64>("registration_invalidated_at")
             }) {
                 return Ok(false);
             }
@@ -64,7 +69,7 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
                     &[&self.scope.tenant, &aid],
                 )
                 .map_err(db)?;
-            if deleted.is_some_and(|t| ctx.get::<_, i64>("accepted_at") <= t.get::<_, i64>(0)) {
+            if !registration_email_is_fresh(accepted_at, deleted.as_ref().map(|t| t.get(0))) {
                 return Ok(false);
             }
             tx.execute(&format!("update {s}.accounts set password_hash=$2,display_name=$3,status='active' where id=$1"),&[&aid,&hash.expose_secret(),&name]).map_err(db)?;
@@ -88,7 +93,7 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
                     &[&email],
                 )
                 .map_err(db)?;
-            if tomb.is_some_and(|t| ctx.get::<_, i64>("accepted_at") <= t.get::<_, i64>(0)) {
+            if !registration_email_is_fresh(accepted_at, tomb.as_ref().map(|t| t.get(0))) {
                 tx.batch_execute("rollback to savepoint registration_new_identity; release savepoint registration_new_identity").map_err(db)?;
                 return Ok(false);
             }

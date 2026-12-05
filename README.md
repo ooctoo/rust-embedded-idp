@@ -2,7 +2,7 @@
 
 可嵌入 Rust 宿主的身份与访问控制模块，提供账号、租户、角色、资源权限、设备证明和 OAuth/OIDC。仓库另有 React 管理后台、宿主可嵌入的 React 登录组件，以及用于开发的独立参考服务。参考服务不是生产宿主。
 
-当前工作版本为 **3.1.0**：延续 3.0.0 的登录与扫码能力，保留 RS256、Ed25519 和 `tenant_v6` 默认策略，并新增[显式启用 ML-DSA-44](docs/post-quantum-signatures.md)的能力。4.0 才计划切换默认算法；本版无需迁移已有 `tenant_v6`。从 2.0.0 升级仍按[统一升级手册](docs/device-scan-login-upgrade.md)执行 v3→v4→v5→v6。
+当前版本为 **3.1.0**：延续 3.0.0 的登录与扫码能力，保留 RS256、Ed25519 和 `tenant_v6` 默认策略，并新增[显式启用 ML-DSA-44](docs/post-quantum-signatures.md)的能力。4.0 才计划切换默认算法；本版无需迁移已有 `tenant_v6`。从 2.0.0 升级仍按[统一升级手册](docs/device-scan-login-upgrade.md)执行 v3→v4→v5→v6。
 
 ## 设计目标与边界
 

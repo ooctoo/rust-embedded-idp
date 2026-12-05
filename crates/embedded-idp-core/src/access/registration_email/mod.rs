@@ -5,6 +5,7 @@
 //! cryptographic adapters implement [`RegistrationEmailCrypto`].
 
 mod crypto;
+mod eligibility;
 mod email;
 mod error;
 mod freshness;
@@ -18,6 +19,10 @@ mod state;
 mod validation;
 
 pub use crypto::RegistrationEmailCrypto;
+pub use eligibility::{
+    registration_email_can_prepare, registration_email_is_fresh, RegistrationEmailAccountSnapshot,
+    RegistrationEmailMembershipSnapshot,
+};
 pub use email::CanonicalRegistrationEmail;
 pub use error::RegistrationEmailError;
 pub use freshness::check_registration_operation_freshness;

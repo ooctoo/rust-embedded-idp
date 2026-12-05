@@ -8,8 +8,11 @@ change. See `registration-email-v1-foundation.md` for the identity rules and
 `../contracts/registration-email-v1/manifest.json` for the current wire hashes.
 
 The core owns `RegistrationEmailService`, commands, fenced claims and the
-shared `PasswordWorkBudget`. The email crate owns the typed physical delivery
-port. PostgreSQL owns durable admission and worker facts. Axum owns the thin
+shared `PasswordWorkBudget`. Core also evaluates registration eligibility from
+typed account, membership and invalidation facts. PostgreSQL reads these facts
+under the existing transaction, keeps the binding checks and locks, and
+persists the decision atomically. The email crate owns the typed physical
+delivery port. Axum owns the thin
 three-route `registration_email_router` and bounded runtime supervisor. An
 embedding product does not implement its own OTP budgets or fetch codes for
 its own sender.
