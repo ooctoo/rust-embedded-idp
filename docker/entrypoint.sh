@@ -11,7 +11,14 @@ if [ "${#POSTGRES_PASSWORD}" -ne 64 ]; then
     echo "Invalid Docker database configuration; see docs/docker-quickstart.md." >&2
     exit 2
 fi
-export EMBEDDED_IDP_APP_PG_URI="postgres://idp:${POSTGRES_PASSWORD}@db:5432/idp"
+# Resolve Docker's trusted service name before entering the database
+# transport, which requires a literal hostaddr to keep connection I/O bounded.
+db_addr="$(timeout 5 getent ahostsv4 db | awk 'NR == 1 {print $1}')"
+if [ -z "$db_addr" ]; then
+    echo "Cannot resolve the Compose PostgreSQL service (db)." >&2
+    exit 1
+fi
+export EMBEDDED_IDP_APP_PG_URI="postgres://idp:${POSTGRES_PASSWORD}@db:5432/idp?hostaddr=${db_addr}"
 
 case "${1:-}" in
     serve)
@@ -26,7 +33,7 @@ case "${1:-}" in
             # The schema name is fixed by the local Compose profile. An
             # initialized database with a missing key needs a restore, not a
             # fresh signing identity.
-            present="$(PGPASSWORD="$POSTGRES_PASSWORD" psql -X -qAt -v ON_ERROR_STOP=1 \
+            present="$(PGHOSTADDR="$db_addr" PGCONNECT_TIMEOUT=5 PGPASSWORD="$POSTGRES_PASSWORD" psql -X -qAt -v ON_ERROR_STOP=1 \
                 -h db -U idp -d idp -c "SELECT to_regnamespace('embedded_idp_docker') IS NOT NULL")"
             if [ "$present" != f ]; then
                 echo "Existing Docker schema has no signing key. Restore its signing-keys volume." >&2

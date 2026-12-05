@@ -31,6 +31,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        restart: true
     ports:
       - "127.0.0.1:${IDP_DOCKER_PORT:-9200}:${IDP_DOCKER_PORT:-9200}"
     volumes:

@@ -40,6 +40,8 @@ docker compose up -d --wait
 有 Docker 管理权限的人可以读取容器配置。请与卷一起妥善保管该文件，不要改写或提交。
 不要用 `down -v` 做日常停止，它会删除数据库和签名密钥。
 不要切换 Compose 项目名后期待读到同一批卷。
+应用启动时会解析 Compose 的数据库地址。如果单独更换了数据库容器，
+用 `docker compose restart idp` 刷新连接地址。
 
 启动遇到问题可先检查 `docker compose logs db idp` 和
 `curl --fail http://127.0.0.1:9200/readyz`。第一次初始化中断可用**相同管理员**重试
