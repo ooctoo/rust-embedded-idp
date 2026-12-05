@@ -35,6 +35,14 @@
 
 业务权限目录已按租户隔离；内置管理权限受保护。宿主可调用 Core 服务或选装 Axum 管理路由。独立管理应用提供完整页面；本地 `@embedded-idp/react/admin` 入口提供可嵌入的权限目录及租户成员组件，可从本地 tarball 安装，尚未发布到 npm。组件使用独立的管理会话与管理 API，不使用业务登录令牌；接入方式见 [React 集成说明](docs/react-ui-integration-design.md)。
 
+## Docker 快速启动
+
+想先试用多租户管理后台？在仓库根目录运行
+`./scripts/docker_quickstart.sh admin@example.test`，按提示设置管理员密码，再打开
+[http://127.0.0.1:9200/](http://127.0.0.1:9200/)。
+仅需 Docker 和 Compose v2。从源码构建，默认仅监听本机。
+初始化、持久卷和重启方式见 [Docker 启动指南](docs/docker-quickstart.md)。
+
 ## 本地开发
 
 需要 Rust stable、Node.js 22、pnpm 10.30.1 和 PostgreSQL。先安装并构建 Web 资源；Rust 参考服务会在编译时嵌入 `web/dist/management`：
