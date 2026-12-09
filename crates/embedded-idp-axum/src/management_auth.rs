@@ -169,17 +169,24 @@ async fn session(State(service): State<ManagementState>, headers: HeaderMap) -> 
     let Some(token) = bearer_token(&headers).map(str::to_owned) else {
         return map_tenant_auth_error(TenantAuthError::InvalidSession);
     };
-    match call(move || {
-        service.authenticate(
-            SecretString::new(token),
-            UuidV7IdGenerator.next_id("request"),
-        )
-    })
-    .await
-    {
-        Ok(context) => Json(json!({ "tenant_id":context.actor.tenant_id,
-            "account_id":context.actor.subject_id, "session_id":context.actor.session_id }))
-        .into_response(),
+    match call(move || service.session_info(SecretString::new(token))).await {
+        Ok(info) => {
+            let mut body = json!({
+                "tenant_id": info.actor.tenant_id,
+                "account_id": info.actor.subject_id,
+                "session_id": info.actor.session_id
+            });
+            if let Some(name) = info.account_name {
+                body["account_name"] = json!(name);
+            }
+            if let Some(workspace) = info.tenant_workspace {
+                body["tenant_workspace"] = json!({
+                    "tenant_name": workspace.tenant_name,
+                    "can_switch_tenant": workspace.can_switch_tenant
+                });
+            }
+            Json(body).into_response()
+        }
         Err(error) => map_tenant_auth_error(error),
     }
 }

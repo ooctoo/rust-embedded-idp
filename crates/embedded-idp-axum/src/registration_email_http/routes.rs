@@ -58,7 +58,10 @@ pub(super) async fn register(
         password: request.password,
         display_name: request.display_name,
     };
-    let result = crate::registration_call(permit, move || service.register_command(command)).await;
+    let result = crate::registration_call(permit, move || {
+        service.register_with_username(command, request.username)
+    })
+    .await;
     let response = match result {
         Ok(accepted) => accepted_response(accepted),
         Err(error) => error_response_for(error),

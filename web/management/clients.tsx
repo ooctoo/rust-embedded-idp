@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, Descriptions, Drawer, Empty, Form, Input, Modal, Result, Select, Space, Spin, Switch, Table, Tag, Typography, type InputRef } from "antd";
+import { Alert, Button, Card, Descriptions, Drawer, Empty, Form, Input, Modal, Result, Select, Space, Spin, Switch, Table, Typography, type InputRef } from "antd";
 import { ManagementClient, ManagementError, type ClientConfiguration, type ClientFilter, type ManagedClient, type SortOrder } from "./client";
 import { useCursorPage } from "./pagination";
 
-const kindLabel = { public_desktop: "公开桌面客户端", confidential_web: "机密 Web 客户端" };
+const kindLabel = { public_desktop: "公开桌面客户端", confidential_web: "机密 Web 客户端", profile_public: "渠道专用公开客户端", profile_confidential: "渠道专用机密客户端（BFF）" };
+const kindOptions = (profiles: boolean) => Object.entries(kindLabel)
+  .filter(([kind]) => profiles || !kind.startsWith("profile_"))
+  .map(([value, label]) => ({ value, label }));
+const isPublic = (kind?: ManagedClient["client_type"]) => kind === "public_desktop" || kind === "profile_public";
+const requiresPkce = (kind: ManagedClient["client_type"]) => kind !== "confidential_web";
 const failure = (reason: unknown) => reason instanceof ManagementError ? reason.message : "操作未完成，请重新读取配置后核对。";
 const redirects = (text: string) => text.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
 const bytes = (text: string) => new TextEncoder().encode(text).length;
@@ -96,14 +101,14 @@ function ClientEditor({ client, id, close, changed }: { client: ManagementClient
       }
     } finally { form.resetFields(["client_secret"]); if (mounted.current) setBusy(false); }
   };
-  const secretAction = draft?.client_type === "public_desktop" ? snapshot?.client_secret_configured ? "清除已有密钥" : "不使用密钥"
+  const secretAction = isPublic(draft?.client_type) ? snapshot?.client_secret_configured ? "清除已有密钥" : "不使用密钥"
     : rotating ? snapshot?.client_secret_configured ? "替换密钥（不显示内容）" : "设置密钥（不显示内容）" : "保留当前密钥";
   const changedFields = draft && [
     snapshot?.client_name !== draft.client_name && "名称",
     snapshot?.client_type !== draft.client_type && "类型",
     snapshot?.pkce_required !== draft.pkce_required && "PKCE",
     JSON.stringify(snapshot?.redirect_uris) !== JSON.stringify(draft.redirect_uris) && "回调地址",
-    (rotating || draft.client_type === "public_desktop" && snapshot?.client_secret_configured) && "密钥处理",
+    (rotating || isPublic(draft.client_type) && snapshot?.client_secret_configured) && "密钥处理",
   ].filter(Boolean);
 
   return <Drawer rootClassName="management-overlay management-client-editor" open title="客户端配置" width={600}
@@ -129,11 +134,11 @@ function ClientEditor({ client, id, close, changed }: { client: ManagementClient
           { key: "secret", label: "当前密钥", children: snapshot.client_secret_configured ? "已配置（不回显）" : "不适用" },
         ]} />}
         <Form name="oidc-client-editor" form={form} layout="vertical" disabled={busy || blocked}
-          onValuesChange={values => { setDirty(true); setOutcome(value => value === "saved" ? undefined : value); if (values.client_type) { form.resetFields(["client_secret"]); if (values.client_type === "public_desktop") form.setFieldValue("pkce_required", true); } }}
+          onValuesChange={values => { setDirty(true); setOutcome(value => value === "saved" ? undefined : value); if (values.client_type) { form.resetFields(["client_secret"]); if (requiresPkce(values.client_type)) form.setFieldValue("pkce_required", true); } }}
           onFinish={values => {
             const next = { client_id: id, client_name: values.client_name, client_type: values.client_type,
               pkce_required: values.pkce_required, redirect_uris: redirects(values.redirect_text) };
-            const secret = values.client_type === "confidential_web" && values.client_secret ? values.client_secret : undefined;
+            const secret = !isPublic(values.client_type) && values.client_secret ? values.client_secret : undefined;
             if (bytes(JSON.stringify({ ...next, ...(secret === undefined ? {} : { client_secret: secret }) })) > 16384) {
               setError("客户端配置过长，请减少回调地址或字段内容（请求上限 16 KiB）。"); setOutcome(undefined); return;
             }
@@ -142,15 +147,15 @@ function ClientEditor({ client, id, close, changed }: { client: ManagementClient
           <Form.Item name="client_name" label="名称" rules={[{ required: true, whitespace: true, message: "请输入客户端名称" }, {
             validator: (_, value) => !value || bytes(value) <= 256 && !/[\u0000-\u001f\u007f-\u009f]/.test(value) ? Promise.resolve() : Promise.reject(new Error("名称最多 256 字节，不能包含控制字符")),
           }]}><Input ref={nameInput} maxLength={256} /></Form.Item>
-          <Form.Item name="client_type" label="客户端类型" rules={[{ required: true }]}><Select options={Object.entries(kindLabel).map(([value, label]) => ({ value, label }))} /></Form.Item>
-          <Form.Item name="pkce_required" label="要求 PKCE" valuePropName="checked" extra={kind === "public_desktop" ? "公开客户端必须启用 PKCE，且不能保存客户端密钥。" : "启用后，授权码换取令牌还需提供 PKCE 验证信息。"}>
-            <Switch disabled={kind === "public_desktop" || busy || blocked} />
+          <Form.Item name="client_type" label="客户端类型" rules={[{ required: true }]}><Select options={kindOptions(client.governanceEnabled)} /></Form.Item>
+          <Form.Item name="pkce_required" label="要求 PKCE" valuePropName="checked" extra={requiresPkce(kind) ? "公开客户端与渠道专用客户端必须启用 PKCE。" : "启用后，授权码换取令牌还需提供 PKCE 验证信息。"}>
+            <Switch disabled={requiresPkce(kind) || busy || blocked} />
           </Form.Item>
-          <Form.Item name="redirect_text" label="允许的回调地址（每行一个）" extra={kind === "public_desktop" ? "支持本机回环地址或应用专用协议；不能使用普通 HTTPS 回调。完整列表将替换原配置。" : "支持 HTTPS 或本机回环地址；完整列表将替换原配置。"}
+          <Form.Item name="redirect_text" label="允许的回调地址（每行一个）" extra={kind.startsWith("profile_") ? "请填写将要核准的准确回调地址。在租户登录渠道中选择启用范围。" : kind === "public_desktop" ? "支持本机回环地址或应用专用协议；不能使用普通 HTTPS 回调。完整列表将替换原配置。" : "支持 HTTPS 或本机回环地址；完整列表将替换原配置。"}
             rules={[{ required: true, whitespace: true, message: "请至少填写一个回调地址" }, {
               validator: (_, value) => !value || redirects(value).length <= 32 && redirects(value).every(u => bytes(u) <= 2048 && !/[\u0000-\u001f\u007f-\u009f]/.test(u)) ? Promise.resolve() : Promise.reject(new Error("最多 32 个地址，每个不超过 2048 字节且不能包含控制字符")),
             }]}><Input.TextArea rows={5} spellCheck={false} /></Form.Item>
-          {kind === "confidential_web" && <Form.Item name="client_secret" label="客户端密钥" preserve={false}
+          {!isPublic(kind) && <Form.Item name="client_secret" label="客户端密钥" preserve={false}
             extra={snapshot?.client_secret_configured ? "留空保留当前密钥；填写新值将替换旧密钥。" : "首次登记机密客户端或从公开客户端转换时必须填写。"}
             rules={[{ required: !snapshot?.client_secret_configured, message: "请输入客户端密钥" }, {
               validator: (_, value) => !value || value.trim() === value && bytes(value) <= 4096 ? Promise.resolve() : Promise.reject(new Error("密钥首尾不能包含空白，且最多 4096 字节")),
@@ -189,7 +194,7 @@ function ClientTable({ client, filter, order, select }: { client: ManagementClie
   const result = useCursorPage(load);
   const filtered = Object.keys(filter).length > 0;
   return <>
-    <div className="management-client-list-actions"><Typography.Text type="secondary">{filtered ? "当前显示筛选结果" : "整套部署的客户端配置"}</Typography.Text>
+    <div className="management-client-list-actions">{filtered && <Typography.Text type="secondary">筛选结果</Typography.Text>}
       <Button disabled={result.loading} onClick={result.reload}>刷新客户端</Button></div>
     {result.loading ? <div className="management-client-loading" role="status"><Spin /> 正在读取客户端列表…</div>
       : result.error ? <ReadFailure status={result.errorStatus} message={result.error} retry={result.reload} />
@@ -197,9 +202,9 @@ function ClientTable({ client, filter, order, select }: { client: ManagementClie
       : <Table<ManagedClient> rowKey="client_id" dataSource={result.page.items} pagination={false} scroll={{ x: 760 }} columns={[
         { title: "客户端", render: (_, c) => <div className="management-client-name"><Typography.Text strong>{c.client_name}</Typography.Text><br /><Typography.Text code>{c.client_id}</Typography.Text></div> },
         { title: "类型", dataIndex: "client_type", render: (value: ManagedClient["client_type"]) => kindLabel[value] },
-        { title: "PKCE", dataIndex: "pkce_required", render: (value: boolean) => <Tag>{value ? "必需" : "不强制"}</Tag> },
+        { title: "PKCE", dataIndex: "pkce_required", render: (value: boolean) => value ? "必需" : "不强制" },
         { title: "密钥", dataIndex: "client_secret_configured", render: (value: boolean) => value ? "已配置" : "不适用" },
-        { title: "操作", render: (_, c) => <Button aria-label={`配置客户端 ${c.client_id}`} onClick={event => select(c.client_id, event.currentTarget)}>配置</Button> },
+        { title: "操作", render: (_, c) => <Button type="link" size="small" aria-label={`配置客户端 ${c.client_id}`} onClick={event => select(c.client_id, event.currentTarget)}>配置</Button> },
       ]} />}
     {result.controls}
   </>;
@@ -215,14 +220,14 @@ export function ClientManagement({ client }: { client: ManagementClient }) {
   const lookupInput = useRef<InputRef>(null);
   const registerButton = useRef<HTMLButtonElement>(null);
   const choose = (id: string, source: HTMLElement) => { trigger.current = source; setSelected(id); };
-  return <Card className="management-card management-client-page" title="客户端配置"
+  return <Card className="management-card management-client-page"
     extra={<Button ref={registerButton} type="primary" disabled={!!selected} onClick={() => { lookupForm.resetFields(); setLookup(true); }}>按 ID 登记 / 编辑</Button>}>
-    <Typography.Paragraph type="secondary">配置接入身份服务的应用。客户端在整套部署中共享，{client.getSnapshot().capabilities?.tenancy_enabled ? "租户登录策略" : "登录入口"}由宿主配置。登记配置后，还需在宿主侧接入对应应用的登录入口。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">客户端配置在部署内共享。登记后，还需在宿主配置应用的登录入口。</Typography.Paragraph>
     <Form name="oidc-client-filter" form={filterForm} layout="inline" className="management-filter management-client-filter" disabled={!!selected}
       initialValues={{ order: "desc" }} onFinish={(values: { client_type?: ManagedClient["client_type"]; pkce?: "true" | "false"; order: SortOrder }) => setQuery({
         filter: { ...(values.client_type ? { client_type: values.client_type } : {}), ...(values.pkce ? { pkce_required: values.pkce === "true" } : {}) }, order: values.order, revision: query.revision + 1,
       })}>
-      <Form.Item name="client_type" label="类型"><Select allowClear style={{ minWidth: 190 }} options={Object.entries(kindLabel).map(([value, label]) => ({ value, label }))} /></Form.Item>
+      <Form.Item name="client_type" label="类型"><Select allowClear style={{ minWidth: 190 }} options={kindOptions(client.governanceEnabled)} /></Form.Item>
       <Form.Item name="pkce" label="PKCE"><Select allowClear style={{ minWidth: 120 }} options={[{ value: "true", label: "必需" }, { value: "false", label: "不强制" }]} /></Form.Item>
       <Form.Item name="order" label="登记顺序"><Select style={{ minWidth: 130 }} options={[{ value: "desc", label: "新登记在前" }, { value: "asc", label: "早登记在前" }]} /></Form.Item>
       <Space wrap><Button type="primary" htmlType="submit">查询</Button><Button onClick={() => { filterForm.resetFields(); setQuery({ filter: {}, order: "desc", revision: query.revision + 1 }); }}>重置筛选</Button></Space>

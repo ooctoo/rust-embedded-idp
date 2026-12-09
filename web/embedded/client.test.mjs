@@ -101,10 +101,13 @@ test("cookie mode restores without page refresh tokens and serializes shared ses
   await first.loadCapabilities();
   await first.login("user@example.test", "password");
   assert.equal(first.getSnapshot().session.tenant_id, "0");
+  assert.equal(first.getSnapshot().loginName, "user@example.test");
+  assert.ok([...environment.values.values()].every(value => !value.includes("user@example.test")));
   assert.equal(JSON.stringify(first.getSnapshot()).includes("refresh"), false);
   await second.loadCapabilities();
   await second.restore();
   assert.equal(second.getSnapshot().session.session_id, "session-1");
+  assert.equal(second.getSnapshot().loginName, undefined);
   await Promise.all([first.accessToken(), second.accessToken()]);
   assert.equal(calls.filter(call => call.path === "/auth/browser/refresh").length, 0);
   await second.logout();
@@ -314,6 +317,7 @@ test("choose login pages using ticket, enters selected tenant, then switches wit
   assert.equal(calls[2].headers.Authorization, "TenantSelection synthetic-ticket");
   assert.ok(String(calls[3].url).includes("cursor=next%2B%2F%3D"));
   await instance.selectTenant("tenant-a");
+  assert.equal(instance.getSnapshot().loginName, "user@example.test");
   assert.equal(instance.getSnapshot().session.tenant_id, "tenant-a");
   await instance.verifySession();
   await instance.beginSwitch();
@@ -403,6 +407,7 @@ test("logout clears local state before sending the refresh-token form", async ()
     if (call.path === "/auth/login") return json(authenticated());
     if (call.path === "/auth/logout") {
       assert.equal(instance.getSnapshot().session, undefined);
+      assert.equal(instance.getSnapshot().loginName, undefined);
       return new Response(null, { status: 200 });
     }
     throw new Error(call.path);

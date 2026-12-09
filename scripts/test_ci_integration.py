@@ -79,13 +79,17 @@ class IntegrationRunnerTests(unittest.TestCase):
         self.write_executable("cargo", "#!/bin/bash\n"
                               "printf 'test URI: %s\\n' \"$EMBEDDED_IDP_TEST_PG_CONNECTION_URI\"\n"
                               "if [[ \"${FAKE_CARGO_NO_SUMMARIES:-0}\" != 1 ]]; then\n"
+                              "  if [[ \"$*\" == *\' --lib \'* && \"${FAKE_CARGO_SKIP_MIGRATION:-0}\" != 1 ]]; then\n"
+                              f"    echo 'test {ci.CREDENTIAL_MIGRATION_TEST} ... ok'\n"
+                              "    echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;'\n"
+                              "  fi\n"
                               "  while (($#)); do\n"
                               "    [[ $1 == --test ]] || { shift; continue; }; shift; index=$1; shift\n"
                               "    echo \"Running tests/${index}.rs (target/debug/deps/${index})\"\n"
                               "    echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'\n"
                               "  done\n"
                               "fi\n"
-                              "if [[ \"${FAKE_CARGO_SLEEP:-0}\" == 1 ]]; then touch \"$FAKE_CARGO_STARTED\"; sleep 30; fi\n"
+                              "if [[ \"${FAKE_CARGO_SLEEP:-0}\" == 1 ]]; then touch \"$FAKE_CARGO_STARTED\"; exec sleep 30; fi\n"
                               "[[ \"${FAKE_CARGO_FAIL:-0}\" != 1 ]]\n")
         self.environment = {
             **os.environ,
@@ -132,7 +136,7 @@ class IntegrationRunnerTests(unittest.TestCase):
         evidence = self.result()
         self.assertEqual(evidence["status"], "passed")
         self.assertEqual(evidence["cleanup"], "confirmed")
-        self.assertEqual(len(evidence["testTargets"]), 10)
+        self.assertEqual(len(evidence["testTargets"]), 12)
         self.assertTrue(all(target["passed"] > 0 and target["ignored"] == 0 for target in evidence["testTargets"]))
         self.assertTrue(evidence["sourceSha"])
         self.assertTrue(evidence["postgresImageId"])
@@ -181,8 +185,14 @@ class IntegrationRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         evidence = self.result()
         self.assertEqual(evidence["status"], "failed")
-        self.assertIn("expected exactly 10", evidence["failure"])
+        self.assertIn("expected exactly 12", evidence["failure"])
         self.assertEqual(evidence["cleanup"], "confirmed")
+
+    def test_live_migration_zero_matches_fails(self):
+        result = self.invoke(environment={**self.environment, "FAKE_CARGO_SKIP_MIGRATION": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.result()["credentialMigration"], "failed")
+        self.assertEqual(self.result()["cleanup"], "confirmed")
 
     def test_requested_browser_module_missing_fails_before_starting_database(self):
         result = subprocess.run(

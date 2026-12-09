@@ -10,7 +10,7 @@ pub struct AdminAuditRecord {
     pub id: String,
     pub occurred_at: SystemTime,
     pub actor_id: String,
-    pub actor_domain: String,
+    pub actor_domain: Option<String>,
     pub actor_session_id: Option<String>,
     pub authentication_source: String,
     pub target_domain: String,
@@ -26,12 +26,16 @@ impl AdminAuditRecord {
         for id in [
             &self.id,
             &self.actor_id,
-            &self.actor_domain,
             &self.target_domain,
             &self.authentication_source,
             &self.request_id,
         ] {
             validate_id(id, 128, "audit_record")?;
+        }
+        if let Some(domain) = &self.actor_domain {
+            validate_id(domain, 128, "actor_domain")?;
+        } else if self.authentication_source != "personal_session" {
+            return Err(AccessError::InvalidInput("actor_domain"));
         }
         validate_name(&self.operation, "operation")?;
         if let Some(id) = &self.actor_session_id {

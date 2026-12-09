@@ -1,0 +1,30 @@
+* { box-sizing: border-box; }
+body { margin: 0; color: #23344d; background: #f4f6fa; font: 16px/1.55 system-ui, sans-serif; }
+main { width: min(100%, 42rem); margin: 0 auto; padding: clamp(1rem, 5vw, 3rem) 1rem 3rem; }
+header { padding-bottom: 1rem; border-bottom: 2px solid #405b83; }
+header p { font-size: .9rem; }
+h1, h2 { line-height: 1.25; margin: 0; }
+h1 { font-size: clamp(1.6rem, 4vw, 2rem); }
+h2 { font-size: 1.14rem; margin-bottom: .8rem; }
+p { color: #52637a; margin: .5rem 0; }
+section { margin-top: 1rem; border: 1px solid #dbe1ea; background: white; border-radius: .5rem; padding: clamp(1rem, 3vw, 1.6rem); }
+label { display: block; font-size: .9rem; font-weight: 600; margin: 1rem 0 .3rem; }
+input, button { min-height: 44px; font: inherit; border-radius: .35rem; }
+input { width: 100%; padding: .5rem .7rem; border: 1px solid #8997aa; }
+button { margin-top: .8rem; padding: .5rem 1rem; color: white; background: #405b83; border: 1px solid #405b83; cursor: pointer; }
+button:hover { background: #30486d; }
+button.secondary { background: white; color: #344c70; border-color: #8c99ae; }
+button.secondary:hover { background: #edf1f7; }
+button:focus-visible { outline: 2px solid #405b83; outline-offset: 2px; }
+input:focus { outline: 2px solid #405b83; outline-offset: -2px; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+pre { color: #3a4d68; background: #eef2f7; padding: .8rem; border-radius: .3rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre:empty { padding: 0; margin: 0; }
+#qr:not(:empty), #barcode:not(:empty) { max-width: 100%; overflow: auto; margin-top: 1rem; padding: .35rem; background: white; }
+
+.masthead { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.account-menu { position: relative; min-width: 0; max-width: 100%; }
+.account-menu button { margin: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#accountName::after { content: ""; display: inline-block; margin: 0 .15rem .15rem .5rem; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+#accountActions { position: absolute; top: calc(100% + 4px); inset-inline-end: 0; z-index: 1; width: max-content; min-width: 100%; padding: 4px; border: 1px solid #dbe1ea; border-radius: 6px; background: white; }
+#accountActions button { width: 100%; border: 0; text-align: start; }

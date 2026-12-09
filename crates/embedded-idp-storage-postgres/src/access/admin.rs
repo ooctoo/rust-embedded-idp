@@ -1,6 +1,7 @@
 use super::*;
 use embedded_idp_core::access::*;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio_postgres::{IsolationLevel, Row};
 
 use crate::PgTransaction;
@@ -11,6 +12,7 @@ pub struct PostgresAccessAdminTransaction<'a> {
     pub(super) schema: &'a str,
     pub(super) mode: TenancyMode,
     pub(super) actor: Option<Uuid>,
+    pub(super) v4_governance: bool,
 }
 
 pub(crate) fn check_readiness(
@@ -30,6 +32,7 @@ pub(crate) fn check_readiness(
         schema,
         mode: store.mode,
         actor: None,
+        v4_governance: store.v4_governance,
     };
     validate_layout(&mut transaction.tx, schema)?;
     if !schema_facts(&mut transaction.tx, schema, store.mode)?.bootstrap_completed {
@@ -84,6 +87,7 @@ impl AccessAdminStore for PostgresAccessStore {
             schema: self.adapter.schema_name(),
             mode: self.mode,
             actor: None,
+            v4_governance: self.v4_governance,
         };
         let result = run(&mut tx)?;
         tx.tx.commit().map_err(access_db_error)?;
@@ -245,6 +249,88 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
         }
         Ok(())
     }
+    fn account_authentication_state(
+        &mut self,
+        account: &str,
+    ) -> Result<Option<embedded_idp_core::access::AccountAuthenticationState>, StoreError> {
+        let module_version: String = self
+            .tx
+            .query_one(
+                &format!(
+                    "select module_version from {}.access_state where singleton",
+                    self.schema
+                ),
+                &[],
+            )
+            .map_err(access_db_error)?
+            .get(0);
+        if module_version != super::ACCESS_V4_SCHEMA_VERSION {
+            return Err(StoreError::Conflict(
+                "account.authentication_freeze_unavailable",
+            ));
+        }
+        let Ok(account) = Uuid::parse_str(account) else {
+            return Ok(None);
+        };
+        let Some(row) = self
+            .tx
+            .query_opt(
+                &format!(
+                    "select authentication_frozen,credentials_version from {}.accounts where id=$1",
+                    self.schema
+                ),
+                &[&account],
+            )
+            .map_err(access_db_error)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            embedded_idp_core::access::AccountAuthenticationState {
+                frozen: row.get("authentication_frozen"),
+                credentials_version: u64::try_from(row.get::<_, i64>("credentials_version"))
+                    .map_err(|_| invalid())?,
+            },
+        ))
+    }
+    fn set_account_authentication_frozen(
+        &mut self,
+        account: &str,
+        expected_version: u64,
+        frozen: bool,
+        now: SystemTime,
+    ) -> Result<u64, StoreError> {
+        let module_version: String = self
+            .tx
+            .query_one(
+                &format!(
+                    "select module_version from {}.access_state where singleton",
+                    self.schema
+                ),
+                &[],
+            )
+            .map_err(access_db_error)?
+            .get(0);
+        if module_version != super::ACCESS_V4_SCHEMA_VERSION {
+            return Err(StoreError::Conflict(
+                "account.authentication_freeze_unavailable",
+            ));
+        }
+        let account = uuid(account)?;
+        let expected = version(expected_version)?;
+        let now = epoch(now)?;
+        let s = self.schema;
+        let row = self.tx.query_opt(
+            &format!("update {s}.accounts set authentication_frozen=$3 where id=$1 and credentials_version=$2 and authentication_frozen is distinct from $3 returning credentials_version",),
+            &[&account, &expected, &frozen],
+        ).map_err(access_db_error)?.ok_or(StoreError::Conflict("account.authentication_version"))?;
+        let new_version =
+            u64::try_from(row.get::<_, i64>("credentials_version")).map_err(|_| invalid())?;
+        if frozen {
+            super::password_retirement::retire_account_credentials(&mut self.tx, s, account, now)?;
+        }
+        Ok(new_version)
+    }
     fn account_admin_tenants(
         &mut self,
         subject: &str,
@@ -255,6 +341,20 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
             return Err(invalid());
         }
         self.tx.query(&format!("select t.id from {s}.access_tenants t join {s}.access_memberships m on m.tenant_id=t.id where m.account_id=$1 and m.status='active' and t.status='active' and exists(select 1 from {s}.access_role_bindings b join {s}.access_roles r on r.tenant_id=b.tenant_id and r.id=b.role_id where b.tenant_id=m.tenant_id and b.account_id=m.account_id and b.resource_id is null and r.status='active' and ((t.id='0' and r.kind='system_admin' and b.resource_type='idp.platform') or (t.id<>'0' and r.kind='tenant_security_admin' and b.resource_type='idp.tenant'))) and ($2::text is null or t.id>$2) order by t.id limit $3",s=self.schema),&[&uuid(subject)?,&after,&(limit as i64)]).map_err(access_db_error).map(|rows|rows.iter().map(|r|r.get(0)).collect())
+    }
+    fn account_owned_tenants(
+        &mut self,
+        subject: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<String>, StoreError> {
+        if limit == 0 || limit > 200 {
+            return Err(invalid());
+        }
+        if !self.v4_governance {
+            return Ok(Vec::new());
+        }
+        self.tx.query(&format!("select tenant_id from {}.tenant_governance where owner_account_id=$1 and ($2::text is null or tenant_id>$2) order by tenant_id limit $3", self.schema), &[&uuid(subject)?, &after, &(limit as i64)]).map_err(access_db_error).map(|rows| rows.iter().map(|r| r.get(0)).collect())
     }
 
     fn admin_account(
@@ -615,6 +715,24 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
         }
         Ok(active)
     }
+    fn actor_is_recently_authenticated(
+        &mut self,
+        actor: &AccessActor,
+        now: SystemTime,
+        max_age_secs: u64,
+    ) -> Result<bool, StoreError> {
+        if self.actor != Some(uuid(&actor.subject_id)?) {
+            return Ok(false);
+        }
+        let now = epoch(now)?;
+        let max_age = i64::try_from(max_age_secs).map_err(|_| invalid())?;
+        let cutoff = now.saturating_sub(max_age);
+        let s = self.schema;
+        Ok(self.tx.query_one(
+            &format!("select exists(select 1 from {s}.auth_sessions where tenant_id=$1 and id=$2 and account_id=$3 and purpose='management' and status='active' and authenticated_at_epoch > $4)"),
+            &[&actor.tenant_id, &uuid(&actor.session_id)?, &uuid(&actor.subject_id)?, &cutoff],
+        ).map_err(access_db_error)?.get(0))
+    }
     fn check_permission(&mut self, query: &AccessQuery) -> Result<bool, StoreError> {
         Ok(check_grants(
             &mut self.tx,
@@ -717,6 +835,23 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
             .map_err(access_db_error)?
             .get(0))
     }
+    fn tenant_owner_recovery_eligibility(
+        &mut self,
+        tenant: &str,
+        subject: &str,
+    ) -> Result<(bool, bool), StoreError> {
+        let account_id = uuid(subject)?;
+        let s = self.schema;
+        let candidate = self.tx.query_opt(
+            &format!("select id from {s}.accounts where id=$1 and status='active' and account_kind='personal' and authentication_frozen=false for update"),
+            &[&account_id],
+        ).map_err(access_db_error)?.is_some();
+        let eligible_member = self.tx.query_one(
+            &format!("select exists(select 1 from {s}.access_memberships m join {s}.accounts a on a.id=m.account_id where m.tenant_id=$1 and m.status='active' and a.status='active' and a.account_kind='personal' and a.authentication_frozen=false)"),
+            &[&tenant],
+        ).map_err(access_db_error)?.get(0);
+        Ok((candidate, eligible_member))
+    }
     fn membership(
         &mut self,
         tenant: &str,
@@ -740,6 +875,98 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
             .as_ref()
             .map(decode_member)
             .transpose()
+    }
+    fn tenant_governance(
+        &mut self,
+        tenant: &str,
+    ) -> Result<Option<TenantGovernanceRecord>, StoreError> {
+        if !self.v4_governance {
+            return Ok(None);
+        }
+        let Some(row) = self.tx.query_opt(&format!("select tenant_id,state,owner_account_id,version from {}.tenant_governance where tenant_id=$1", self.schema), &[&tenant]).map_err(access_db_error)? else {
+            if tenant != "0"
+                && self
+                    .tx
+                    .query_opt(
+                        &format!("select 1 from {}.access_tenants where id=$1", self.schema),
+                        &[&tenant],
+                    )
+                    .map_err(access_db_error)?
+                    .is_some()
+            {
+                return Err(StoreError::Conflict("access.tenant_governance_missing"));
+            }
+            return Ok(None);
+        };
+        Ok(Some(TenantGovernanceRecord {
+            tenant_id: row.get("tenant_id"),
+            state: match row.get::<_, &str>("state") {
+                "legacy_unclaimed" => TenantGovernanceState::LegacyUnclaimed,
+                "owned" => TenantGovernanceState::Owned,
+                _ => return Err(invalid()),
+            },
+            owner_subject_id: row
+                .get::<_, Option<Uuid>>("owner_account_id")
+                .map(|id| id.to_string()),
+            version: u64::try_from(row.get::<_, i64>("version")).map_err(|_| invalid())?,
+        }))
+    }
+    fn insert_tenant_governance(
+        &mut self,
+        tenant: &str,
+        owner: &str,
+        governance_version: u64,
+    ) -> Result<(), StoreError> {
+        if !self.v4_governance {
+            return Ok(());
+        }
+        self.tx.execute(&format!("insert into {}.tenant_governance(tenant_id,state,owner_account_id,version) values($1,'owned',$2,$3)", self.schema), &[&tenant, &uuid(owner)?, &version(governance_version)?]).map_err(access_db_error)?;
+        Ok(())
+    }
+    fn governance_request_receipt(
+        &mut self,
+        actor: &str,
+        operation: &str,
+        request: &str,
+    ) -> Result<Option<GovernanceRequestReceipt>, StoreError> {
+        if !self.v4_governance {
+            return Err(StoreError::Conflict("access.v4_required"));
+        }
+        let Some(row) = self.tx.query_opt(&format!("select actor_id,operation,request_id,parameter_digest,tenant_id,version,audit_id from {}.governance_request_receipts where actor_id=$1 and operation=$2 and request_id=$3", self.schema), &[&uuid(actor)?, &operation, &uuid(request)?]).map_err(access_db_error)? else { return Ok(None) };
+        let digest: Vec<u8> = row.get("parameter_digest");
+        Ok(Some(GovernanceRequestReceipt {
+            actor_id: row.get::<_, Uuid>("actor_id").to_string(),
+            operation: row.get("operation"),
+            request_id: row.get::<_, Uuid>("request_id").to_string(),
+            parameter_digest: digest.try_into().map_err(|_| invalid())?,
+            tenant_id: row.get("tenant_id"),
+            version: u64::try_from(row.get::<_, i64>("version")).map_err(|_| invalid())?,
+            audit_id: row.get::<_, Uuid>("audit_id").to_string(),
+        }))
+    }
+    fn insert_governance_request_receipt(
+        &mut self,
+        receipt: &GovernanceRequestReceipt,
+    ) -> Result<(), StoreError> {
+        if !self.v4_governance {
+            return Err(StoreError::Conflict("access.v4_required"));
+        }
+        self.tx.execute(&format!("insert into {}.governance_request_receipts(actor_id,operation,request_id,parameter_digest,tenant_id,version,audit_id) values($1,$2,$3,$4,$5,$6,$7)", self.schema), &[&uuid(&receipt.actor_id)?, &receipt.operation, &uuid(&receipt.request_id)?, &&receipt.parameter_digest[..], &receipt.tenant_id, &version(receipt.version)?, &uuid(&receipt.audit_id)?]).map_err(access_db_error)?;
+        Ok(())
+    }
+    fn set_tenant_governance(
+        &mut self,
+        before: &TenantGovernanceRecord,
+        after: &TenantGovernanceRecord,
+    ) -> Result<(), StoreError> {
+        if !self.v4_governance {
+            return Err(invalid());
+        }
+        let state = |s| match s {
+            TenantGovernanceState::LegacyUnclaimed => "legacy_unclaimed",
+            TenantGovernanceState::Owned => "owned",
+        };
+        changed(self.tx.execute(&format!("update {}.tenant_governance set state=$2,owner_account_id=$3,version=$4 where tenant_id=$1 and state=$5 and owner_account_id is not distinct from $6 and version=$7", self.schema), &[&before.tenant_id, &state(after.state), &after.owner_subject_id.as_deref().map(uuid).transpose()?, &version(after.version)?, &state(before.state), &before.owner_subject_id.as_deref().map(uuid).transpose()?, &version(before.version)?]).map_err(access_db_error)?)
     }
     fn role(
         &mut self,
@@ -974,7 +1201,52 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
             | AccessChange::Client { .. }
             | AccessChange::AccountCreated { .. }
             | AccessChange::AccountSecurity { .. }
-            | AccessChange::DeviceReceipt(_) => return Err(invalid()),
+            | AccessChange::AccountAuthenticationFreeze { .. }
+            | AccessChange::DeviceReceipt(_)
+            | AccessChange::GovernanceReceipt { .. }
+            | AccessChange::TenantBranding { .. } => return Err(invalid()),
+            AccessChange::TenantGovernance(change) => {
+                if let Some(before) = &change.before {
+                    self.set_tenant_governance(before, &change.after)?;
+                } else {
+                    self.insert_tenant_governance(
+                        &change.after.tenant_id,
+                        change
+                            .after
+                            .owner_subject_id
+                            .as_deref()
+                            .ok_or_else(invalid)?,
+                        change.after.version,
+                    )?;
+                }
+                for (before, after) in &change.memberships {
+                    self.apply_change(
+                        &AccessChange::Membership {
+                            before: before.clone(),
+                            after: after.clone(),
+                        },
+                        time(now)?,
+                    )?;
+                }
+                for (before, after) in &change.bindings {
+                    self.apply_change(
+                        &AccessChange::Binding {
+                            before: before.clone(),
+                            after: after.clone(),
+                        },
+                        time(now)?,
+                    )?;
+                }
+                if let Some((before, after)) = &change.tenant {
+                    self.apply_change(
+                        &AccessChange::Tenant {
+                            before: before.clone(),
+                            after: after.clone(),
+                        },
+                        time(now)?,
+                    )?;
+                }
+            }
             AccessChange::AccountDisplayName { before, after } => {
                 changed(
                     self.tx
@@ -1081,6 +1353,7 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
                     },
                     time(now)?,
                 )?;
+                self.insert_tenant_governance(&record.tenant.id, &administrator.subject_id, 1)?;
                 self.apply_change(
                     &AccessChange::Role {
                         before: None,
@@ -1174,6 +1447,8 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
                 }
             }
             AccessChange::Binding { before, after } => match (before, after) {
+                (None, None) => {}
+                (Some(before), Some(after)) if before == after => {}
                 (None, Some(b)) => {
                     let (scope_kind, resource_type, resource_id) = match &b.scope {
                         RoleBindingScope::Business => ("business", None, None),
@@ -1250,7 +1525,7 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
             .map(|p| p.key.action.as_str())
             .collect();
         let s = self.schema;
-        Ok(self.tx.query_one(&format!("select exists(select 1 from {s}.access_role_bindings b join {s}.access_roles r on r.tenant_id=b.tenant_id and r.business_id=b.business_id and r.id=b.role_id join {s}.access_memberships m on m.tenant_id=b.tenant_id and m.account_id=b.account_id join {s}.accounts a on a.id=m.account_id join {s}.access_tenants t on t.id=m.tenant_id where b.tenant_id=$1 and b.business_id='idp' and b.scope_kind='type' and b.resource_type=$2 and r.kind=$3 and r.status='active' and m.status='active' and a.status='active' and t.status='active' and not exists(select 1 from unnest($4::text[]) required(action) where not exists(select 1 from {s}.access_role_permissions rp join {s}.access_permissions p using(tenant_id,business_id,resource_type,action) where rp.tenant_id=r.tenant_id and rp.business_id='idp' and rp.role_id=r.id and rp.resource_type=$2 and rp.action=required.action and p.enabled and not p.archived and p.category=$5)))"), &[&tenant,&resource,&role_kind(kind),&actions,&category_name(category)]).map_err(access_db_error)?.get(0))
+        Ok(self.tx.query_one(&format!("select exists(select 1 from {s}.access_role_bindings b join {s}.access_roles r on r.tenant_id=b.tenant_id and r.business_id=b.business_id and r.id=b.role_id join {s}.access_memberships m on m.tenant_id=b.tenant_id and m.account_id=b.account_id join {s}.accounts a on a.id=m.account_id join {s}.access_tenants t on t.id=m.tenant_id where b.tenant_id=$1 and b.business_id='idp' and b.scope_kind='type' and b.resource_type=$2 and r.kind=$3 and r.status='active' and m.status='active' and a.status='active' and not coalesce((to_jsonb(a)->>'authentication_frozen')::boolean,false) and t.status='active' and not exists(select 1 from unnest($4::text[]) required(action) where not exists(select 1 from {s}.access_role_permissions rp join {s}.access_permissions p using(tenant_id,business_id,resource_type,action) where rp.tenant_id=r.tenant_id and rp.business_id='idp' and rp.role_id=r.id and rp.resource_type=$2 and rp.action=required.action and p.enabled and not p.archived and p.category=$5)))"), &[&tenant,&resource,&role_kind(kind),&actions,&category_name(category)]).map_err(access_db_error)?.get(0))
     }
     fn admin_audit_events(
         &mut self,
@@ -1289,7 +1564,8 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
             .transpose()?;
         let start = filter.occurred_after.map(epoch).transpose()?;
         let end = filter.occurred_before.map(epoch).transpose()?;
-        self.tx.query(&format!("select id,occurred_at_epoch,actor_id,actor_domain,actor_session_id,authentication_source,target_domain,target_business_id,operation,request_id from {}.access_audit_events where target_domain=$1 and ($2::bigint is null or (occurred_at_epoch,id){comparison}($2,$3)) and ($4::uuid is null or actor_id=$4) and ($5::text is null or target_business_id=$5) and ($6::text is null or operation=$6) and ($7::bigint is null or occurred_at_epoch >= $7) and ($8::bigint is null or occurred_at_epoch <= $8) order by occurred_at_epoch {order},id {order} limit $9",self.schema),&[&tenant,&after_time,&after_id,&actor,&filter.business_id,&filter.operation,&start,&end,&(page.fetch_limit() as i64)])
+        let source = tenant_audit_source(self.schema, self.v4_governance);
+        self.tx.query(&format!("select id,occurred_at_epoch,actor_id,actor_domain,actor_session_id,authentication_source,target_domain,target_business_id,operation,request_id from ({source}) events where ($2::bigint is null or (occurred_at_epoch,id){comparison}($2,$3)) and ($4::uuid is null or actor_id=$4) and ($5::text is null or target_business_id=$5) and ($6::text is null or operation=$6) and ($7::bigint is null or occurred_at_epoch >= $7) and ($8::bigint is null or occurred_at_epoch <= $8) order by occurred_at_epoch {order},id {order} limit $9"),&[&tenant,&after_time,&after_id,&actor,&filter.business_id,&filter.operation,&start,&end,&(page.fetch_limit() as i64)])
             .map_err(access_db_error)?.iter().map(decode_audit).collect()
     }
     fn admin_audit_event(
@@ -1303,7 +1579,8 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
         if key.to_string() != id {
             return Ok(None);
         }
-        self.tx.query_opt(&format!("select id,occurred_at_epoch,actor_id,actor_domain,actor_session_id,authentication_source,target_domain,target_business_id,operation,request_id,change_json::text as change_text from {}.access_audit_events where target_domain=$1 and id=$2",self.schema),&[&tenant,&key])
+        let source = tenant_audit_source(self.schema, self.v4_governance);
+        self.tx.query_opt(&format!("select events.*,change_json::text as change_text from ({source}) events where id=$2"),&[&tenant,&key])
             .map_err(access_db_error)?.map(|r|Ok(AdminAuditDetail {event:decode_audit(&r)?,change_json:r.get("change_text")})).transpose()
     }
     fn append_audit(&mut self, event: &AccessAuditEvent) -> Result<(), StoreError> {
@@ -1403,6 +1680,209 @@ impl AccessAdminTransaction for PostgresAccessAdminTransaction<'_> {
     }
 }
 
+fn branding_fields(value: &Value) -> Result<TenantBrandingFields, StoreError> {
+    let string = |name: &str| match value.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        _ => Err(invalid()),
+    };
+    let logo_asset_id = match value.get("logo_asset_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(Uuid::parse_str(s).map_err(|_| invalid())?),
+        _ => return Err(invalid()),
+    };
+    Ok(TenantBrandingFields {
+        display_name: string("display_name")?,
+        tagline: string("tagline")?,
+        locale: string("locale")?,
+        primary_color: string("primary_color")?,
+        logo_asset_id,
+    })
+}
+fn branding_fields_json(fields: &TenantBrandingFields) -> Value {
+    json!({"display_name":fields.display_name,"tagline":fields.tagline,"locale":fields.locale,"primary_color":fields.primary_color,"logo_asset_id":fields.logo_asset_id.map(|id|id.to_string())})
+}
+fn decode_published_branding(value: &Value) -> Result<Option<PublishedTenantBranding>, StoreError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let version = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(invalid)?;
+    let fields = branding_fields(value.get("fields").ok_or_else(invalid)?)?;
+    let asset_id = value
+        .get("asset_id")
+        .and_then(Value::as_str)
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| invalid())?;
+    Ok(Some(PublishedTenantBranding {
+        version,
+        fields,
+        asset_id,
+    }))
+}
+fn encode_published_branding(value: &Option<PublishedTenantBranding>) -> Value {
+    value.as_ref().map(|p| json!({"version":p.version,"fields":branding_fields_json(&p.fields),"asset_id":p.asset_id.map(|id|id.to_string())})).unwrap_or(Value::Null)
+}
+
+impl TenantBrandingTransaction for PostgresAccessAdminTransaction<'_> {
+    fn tenant_branding(
+        &mut self,
+        tenant: &str,
+    ) -> Result<Option<TenantBrandingSnapshot>, StoreError> {
+        self.tx.query_opt(&format!("select tenant_id,version,draft::text as draft,published::text as published,previous_published::text as previous_published from {}.tenant_branding where tenant_id=$1",self.schema), &[&tenant]).map_err(access_db_error)?.map(|r| {
+            let draft: Value = serde_json::from_str(&r.get::<_,String>("draft")).map_err(|_|invalid())?; let published: Option<String> = r.get("published"); let previous: Option<String> = r.get("previous_published");
+            let published: Value = published.map(|s|serde_json::from_str(&s).map_err(|_|invalid())).transpose()?.unwrap_or(Value::Null);
+            let previous: Value = previous.map(|s|serde_json::from_str(&s).map_err(|_|invalid())).transpose()?.unwrap_or(Value::Null);
+            Ok(TenantBrandingSnapshot { tenant_id:r.get("tenant_id"), version:u64::try_from(r.get::<_,i64>("version")).map_err(|_|invalid())?, draft:branding_fields(&draft)?, published:decode_published_branding(&published)?, previous_published:decode_published_branding(&previous)? })
+        }).transpose()
+    }
+    fn save_tenant_branding(
+        &mut self,
+        tenant: &str,
+        expected: u64,
+        snapshot: &TenantBrandingSnapshot,
+        actor: &AccessAdminContext,
+        request: Uuid,
+        operation: &'static str,
+        now: SystemTime,
+    ) -> Result<(Uuid, TenantBrandingSnapshot), StoreError> {
+        let before = self
+            .tenant_branding(tenant)?
+            .ok_or(StoreError::Conflict("branding.missing"))?;
+        let digest_value = json!({"tenant_id":tenant,"expected_version":expected,"draft":if operation=="branding.draft" {branding_fields_json(&snapshot.draft)} else {Value::Null}});
+        let digest: [u8; 32] =
+            Sha256::digest(serde_json::to_vec(&digest_value).map_err(|_| invalid())?).into();
+        if let Some(saved) = self.governance_request_receipt(
+            &actor.actor.subject_id,
+            operation,
+            &request.to_string(),
+        )? {
+            if saved.parameter_digest != digest || saved.tenant_id != tenant {
+                return Err(StoreError::Conflict("branding.request_conflict"));
+            }
+            let id = Uuid::parse_str(&saved.audit_id).map_err(|_| invalid())?;
+            let current = self.tenant_branding(tenant)?.ok_or_else(invalid)?;
+            return Ok((id, current));
+        }
+        if before.version != expected
+            || snapshot.version != expected.checked_add(1).ok_or_else(invalid)?
+        {
+            return Err(StoreError::Conflict("branding.version"));
+        }
+        let draft =
+            serde_json::to_string(&branding_fields_json(&snapshot.draft)).map_err(|_| invalid())?;
+        let published = serde_json::to_string(&encode_published_branding(&snapshot.published))
+            .map_err(|_| invalid())?;
+        let previous =
+            serde_json::to_string(&encode_published_branding(&snapshot.previous_published))
+                .map_err(|_| invalid())?;
+        changed(self.tx.execute(&format!("update {}.tenant_branding set version=$3,draft=$4::text::jsonb,published=nullif($5,'null')::text::jsonb,previous_published=nullif($6,'null')::text::jsonb where tenant_id=$1 and version=$2",self.schema), &[&tenant,&version(expected)?,&version(snapshot.version)?,&draft,&published,&previous]).map_err(access_db_error)?)?;
+        self.tx.execute(&format!("update {}.tenant_branding_assets set public_asset_id=null,public_version=null where tenant_id=$1 and public_asset_id is not null",self.schema), &[&tenant]).map_err(access_db_error)?;
+        if let Some(p) = &snapshot.published {
+            if let (Some(logo), Some(public)) = (p.fields.logo_asset_id, p.asset_id) {
+                changed(self.tx.execute(&format!("update {}.tenant_branding_assets set public_asset_id=$3,public_version=$4 where tenant_id=$1 and logo_asset_id=$2",self.schema), &[&tenant,&logo,&public,&version(p.version)?]).map_err(access_db_error)?)?;
+            }
+        }
+        let id = Uuid::now_v7();
+        let mut audit_context = actor.clone();
+        audit_context.request_id = request.to_string();
+        self.append_audit(&AccessAuditEvent {
+            id: id.to_string(),
+            occurred_at: now,
+            context: audit_context,
+            tenant_id: tenant.into(),
+            target_business_id: Some("idp".into()),
+            operation,
+            change: AccessChange::TenantBranding {
+                before_version: before.version,
+                after_version: snapshot.version,
+            },
+        })?;
+        self.insert_governance_request_receipt(&GovernanceRequestReceipt {
+            actor_id: actor.actor.subject_id.clone(),
+            operation: operation.into(),
+            request_id: request.to_string(),
+            parameter_digest: digest,
+            tenant_id: tenant.into(),
+            version: snapshot.version,
+            audit_id: id.to_string(),
+        })?;
+        Ok((id, snapshot.clone()))
+    }
+    fn insert_tenant_branding_logo(
+        &mut self,
+        tenant: &str,
+        actor: &AccessAdminContext,
+        expected_version: u64,
+        request: Uuid,
+        digest: &[u8; 32],
+        png: &[u8],
+        now: SystemTime,
+    ) -> Result<Uuid, StoreError> {
+        const OP: &str = "branding.logo.upload";
+        if let Some(saved) =
+            self.governance_request_receipt(&actor.actor.subject_id, OP, &request.to_string())?
+        {
+            if saved.parameter_digest != *digest || saved.tenant_id != tenant {
+                return Err(StoreError::Conflict("branding.request_conflict"));
+            }
+            return self.tx.query_opt(&format!("select logo_asset_id from {}.tenant_branding_assets where tenant_id=$1 and created_by=$2 and request_id=$3",self.schema),&[&tenant,&uuid(&actor.actor.subject_id)?,&request]).map_err(access_db_error)?.map(|r|r.get("logo_asset_id")).ok_or_else(invalid);
+        }
+        let current = self.tenant_branding(tenant)?.ok_or_else(invalid)?;
+        if current.version != expected_version {
+            return Err(StoreError::Conflict("branding.version"));
+        }
+        let logo = Uuid::now_v7();
+        let audit = Uuid::now_v7();
+        self.tx.execute(&format!("insert into {}.tenant_branding_assets(tenant_id,logo_asset_id,created_by,request_id,request_digest,png_bytes,audit_id,created_at_epoch) values($1,$2,$3,$4,$5,$6,$7,$8)",self.schema),&[&tenant,&logo,&uuid(&actor.actor.subject_id)?,&request,&digest.as_slice(),&png,&audit,&epoch(now)?]).map_err(access_db_error)?;
+        let version = current.version;
+        let mut audit_context = actor.clone();
+        audit_context.request_id = request.to_string();
+        self.append_audit(&AccessAuditEvent {
+            id: audit.to_string(),
+            occurred_at: now,
+            context: audit_context,
+            tenant_id: tenant.into(),
+            target_business_id: Some("idp".into()),
+            operation: OP,
+            change: AccessChange::TenantBranding {
+                before_version: version,
+                after_version: version,
+            },
+        })?;
+        self.insert_governance_request_receipt(&GovernanceRequestReceipt {
+            actor_id: actor.actor.subject_id.clone(),
+            operation: OP.into(),
+            request_id: request.to_string(),
+            parameter_digest: *digest,
+            tenant_id: tenant.into(),
+            version,
+            audit_id: audit.to_string(),
+        })?;
+        Ok(logo)
+    }
+    fn tenant_branding_logo(
+        &mut self,
+        tenant: &str,
+        asset: Uuid,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.tx.query_opt(&format!("select png_bytes from {}.tenant_branding_assets where tenant_id=$1 and logo_asset_id=$2",self.schema),&[&tenant,&asset]).map_err(access_db_error)?.map(|r|r.get("png_bytes")))
+    }
+    fn public_tenant_branding_logo(&mut self, asset: Uuid) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.tx.query_opt(&format!("select a.png_bytes from {}.tenant_branding_assets a join {}.access_tenants t on t.id=a.tenant_id join {}.tenant_branding b on b.tenant_id=a.tenant_id where a.public_asset_id=$1 and t.status='active' and b.published->>'asset_id'=$1::text",self.schema,self.schema,self.schema),&[&asset]).map_err(access_db_error)?.map(|r|r.get("png_bytes")))
+    }
+    fn hosted_tenant_branding(
+        &mut self,
+        tenant: &str,
+        login_entry: &str,
+    ) -> Result<Option<PublishedTenantBranding>, StoreError> {
+        self.tx.query_opt(&format!("select distinct b.published::text as published from {}.tenant_branding b join {}.access_tenants t on t.id=b.tenant_id join {}.oidc_login_profiles p on p.tenant_id=b.tenant_id where b.tenant_id=$1 and p.login_entry=$2 and p.enabled and t.status='active'",self.schema,self.schema,self.schema),&[&tenant,&login_entry]).map_err(access_db_error)?.map(|r|{let raw:Option<String>=r.get("published");let v:Value=raw.map(|s|serde_json::from_str(&s).map_err(|_|invalid())).transpose()?.unwrap_or(Value::Null);decode_published_branding(&v)?.ok_or_else(invalid)}).transpose()
+    }
+}
+
 // Explicit projection: never serialize the account/session models or credentials.
 fn change_json(change: &AccessChange) -> Result<Value, StoreError> {
     fn tenant(record: &AccessTenantRecord) -> Value {
@@ -1460,6 +1940,16 @@ fn change_json(change: &AccessChange) -> Result<Value, StoreError> {
         } => {
             json!({"kind":"account.security","before":account(before)?,"after":account(after)?,"password_changed":password_changed})
         }
+        AccessChange::AccountAuthenticationFreeze {
+            account_id,
+            before_frozen,
+            after_frozen,
+            before_version,
+            after_version,
+            reason,
+        } => {
+            json!({"kind":"account.authentication.freeze","account_id":account_id,"before":{"frozen":before_frozen,"version":before_version},"after":{"frozen":after_frozen,"version":after_version},"reason":reason})
+        }
         AccessChange::AccountDisplayName { before, after } => {
             json!({"kind":"account.display_name","account_id":after.account_id,"before":{"display_name":before},"after":{"display_name":after.display_name}})
         }
@@ -1502,6 +1992,31 @@ fn change_json(change: &AccessChange) -> Result<Value, StoreError> {
             json!({"kind":"device.binding","reason":reason,"before":binding(before)?,"after":binding(after)?})
         }
         AccessChange::DeviceReceipt(_) => return Err(invalid()),
+        AccessChange::GovernanceReceipt {
+            tenant_id,
+            version,
+            audit_id,
+        } => {
+            json!({"kind":"tenant.governance.receipt","tenant_id":tenant_id,"version":version,"audit_id":audit_id})
+        }
+        AccessChange::TenantBranding {
+            before_version,
+            after_version,
+        } => {
+            json!({"kind":"tenant.branding","before_version":before_version,"after_version":after_version})
+        }
+        AccessChange::TenantGovernance(change) => {
+            let state = |value: TenantGovernanceState| match value {
+                TenantGovernanceState::LegacyUnclaimed => "legacy_unclaimed",
+                TenantGovernanceState::Owned => "owned",
+            };
+            let memberships = change.memberships.iter().map(|(before,after)| Ok(json!({"before":before.as_ref().map(member).transpose()? ,"after":member(after)?}))).collect::<Result<Vec<_>, StoreError>>()?;
+            let tenant_change = change
+                .tenant
+                .as_ref()
+                .map(|(before, after)| json!({"before":tenant(before),"after":tenant(after)}));
+            json!({"kind":"tenant.governance","reason":change.reason,"before":change.before.as_ref().map(|r|json!({"tenant_id":r.tenant_id,"state":state(r.state),"owner_subject_id":r.owner_subject_id,"version":r.version})),"after":{"tenant_id":change.after.tenant_id,"state":state(change.after.state),"owner_subject_id":change.after.owner_subject_id,"version":change.after.version},"tenant":tenant_change,"memberships":memberships,"bindings":change.bindings.iter().map(|(before,after)|json!({"before":before.as_ref().map(binding),"after":after.as_ref().map(binding)})).collect::<Vec<_>>()})
+        }
         AccessChange::TenantCreated {
             record,
             administrator,
@@ -1546,6 +2061,7 @@ impl AccessBootstrapStore for PostgresStorageAdapter {
             schema: s,
             mode: plan.mode(),
             actor: None,
+            v4_governance: false,
         };
         validate_layout(&mut store.tx, s)?;
         store
@@ -1556,6 +2072,7 @@ impl AccessBootstrapStore for PostgresStorageAdapter {
             )
             .map_err(access_db_error)?;
         let facts = schema_facts(&mut store.tx, s, plan.mode())?;
+        store.v4_governance = facts.version == ACCESS_V4_SCHEMA_VERSION;
         if facts.bootstrap_completed {
             if !store.has_effective_security_admin("0", RoleKind::SystemAdmin)? {
                 return Err(StoreError::Conflict("access.last_security_admin"));
@@ -1638,7 +2155,7 @@ impl PostgresAccessAdminTransaction<'_> {
         let subject = subject.map(uuid).transpose()?;
         let s = self.schema;
         // Identical bound scope for every credential family. No ID list is loaded.
-        let scope="x.tenant_id=$1 and ($2::uuid is null or x.id=$2) and ($3::uuid is null or x.account_id=$3)";
+        let scope = "x.tenant_id=$1 and ($2::uuid is null or x.id=$2) and ($3::uuid is null or x.account_id=$3)";
         let changed=self.tx.execute(&format!("update {s}.auth_sessions x set status='revoked' where {scope} and (($2::uuid is not null and x.status<>'revoked') or x.status in ('active','pending'))"),&[&tenant,&session,&subject]).map_err(access_db_error)?;
         self.tx.execute(&format!("update {s}.refresh_tokens f set revoked_at_epoch=$4,revocation_reason='administrative' where exists(select 1 from {s}.auth_sessions x where {scope} and x.tenant_id=f.tenant_id and x.id=f.session_id)"),&[&tenant,&session,&subject,&now]).map_err(access_db_error)?;
         self.tx.execute(&format!("delete from {s}.authorization_codes c where exists(select 1 from {s}.auth_sessions x where {scope} and x.tenant_id=c.tenant_id and x.id=c.source_session_id)"),&[&tenant,&session,&subject]).map_err(access_db_error)?;
@@ -1648,10 +2165,7 @@ impl PostgresAccessAdminTransaction<'_> {
 }
 
 fn admin_client_type(kind: embedded_idp_core::OidcClientType) -> &'static str {
-    match kind {
-        embedded_idp_core::OidcClientType::PublicDesktop => "public_desktop",
-        embedded_idp_core::OidcClientType::ConfidentialWeb => "confidential_web",
-    }
+    kind.as_str()
 }
 
 impl PostgresAccessAdminTransaction<'_> {
@@ -1705,6 +2219,23 @@ fn identity_status(status: AccountIdentityStatus) -> &'static str {
         AccountIdentityStatus::Disabled => "disabled",
         AccountIdentityStatus::Closed => "closed",
     }
+}
+
+fn tenant_audit_source(schema: &str, v4: bool) -> String {
+    let mut source = format!(
+        "select id,occurred_at_epoch,actor_id,actor_domain,actor_session_id,authentication_source,
+            target_domain,target_business_id,operation,request_id,change_json
+         from {schema}.access_audit_events where target_domain=$1"
+    );
+    if v4 {
+        source.push_str(&format!(
+            " union all select id,occurred_at_epoch,account_id,null::text,session_id,
+                'personal_session'::text,tenant_id,null::text,operation,id::text,
+                jsonb_build_object('kind',operation,'outcome',outcome)
+              from {schema}.personal_audit_events where tenant_id=$1"
+        ));
+    }
+    source
 }
 
 fn decode_audit(row: &Row) -> Result<AdminAuditRecord, StoreError> {

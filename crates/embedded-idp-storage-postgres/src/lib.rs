@@ -21,12 +21,13 @@ mod sql;
 mod transaction;
 
 pub use access::{
-    AccessSchemaFacts, PostgresAccessAdminTransaction, PostgresAccessStore,
-    PostgresRecoveryCompletionTransaction, PostgresRecoveryStartTransaction,
+    AccessSchemaFacts, GovernanceMigrationFacts, PostgresAccessAdminTransaction,
+    PostgresAccessStore, PostgresRecoveryCompletionTransaction, PostgresRecoveryStartTransaction,
     PostgresSecurityOutboxTransaction, PostgresSelfPasswordChangeReadTransaction,
     PostgresSelfPasswordChangeWriteTransaction, PostgresSelfSessionMutationTransaction,
     PostgresSelfSessionReadTransaction, PostgresTenantAuthTransaction,
     PostgresTenantEmailVerificationTransaction, ACCESS_PQC_SCHEMA_VERSION, ACCESS_SCHEMA_VERSION,
+    ACCESS_V4_SCHEMA_VERSION,
 };
 pub use adapter::{PgPooledConnection, PostgresStorageAdapter};
 pub use config::{

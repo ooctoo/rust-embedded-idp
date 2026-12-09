@@ -62,6 +62,10 @@ export async function checkDualManagementBrowser(browser, fixture) {
 
     const [a, b] = products;
     const target = tenant.getByLabel("宿主目标租户");
+    const selectTarget = async name => {
+      await target.press("ArrowDown");
+      await tenant.getByRole("option", { name, exact: true }).click();
+    };
     const memberButton = button(tenant, "宿主详情 " + member);
     const tenantLogin = async () => {
       await tenant.getByLabel("管理邮箱").fill(admins[0]);
@@ -118,14 +122,14 @@ export async function checkDualManagementBrowser(browser, fixture) {
       await sent;
       await Promise.race([read.promise, finished.promise.then(() => { throw new Error("member detail was not held"); })]);
       await detailView.getByText("正在读取宿主成员详情…").waitFor();
-      await target.selectOption(b);
+      await selectTarget(b);
       await detailView.waitFor({ state: "hidden" });
       const returned = tenant.waitForResponse(r => r.url() === detailsPath);
       release.resolve();
       await finished.promise;
       await (await returned).finished();
       assert.equal(await detailView.count(), 0);
-      await target.selectOption(a);
+      await selectTarget(a);
       await memberButton.waitFor();
       assert.equal(await detailView.count(), 0);
       await memberButton.click();
@@ -133,7 +137,8 @@ export async function checkDualManagementBrowser(browser, fixture) {
     } finally { release.resolve(); await tenant.unroute(detailsPath, defer); }
 
     const tenantLogout = reply(tenant, origin, tenantAuth + "/logout");
-    await button(tenant, "退出管理").click();
+    await tenant.getByRole("button", { name: /^账号菜单，/ }).click();
+    await tenant.getByRole("menuitem", { name: "退出管理" }).click();
     assert.equal((await tenantLogout).status(), 204);
     await detailView.waitFor({ state: "hidden" });
     await memberButton.waitFor({ state: "hidden" });
@@ -142,7 +147,8 @@ export async function checkDualManagementBrowser(browser, fixture) {
 
     const nextTenantOwner = await tenantLogin();
     const platformLogout = reply(platform, dualPlatformOrigin, platformAuth + "/logout");
-    await button(platform, "退出登录").click();
+    await platform.getByRole('button', { name: /^账号菜单，/ }).click();
+    await platform.getByRole('menuitem', { name: '退出登录', exact: true }).click();
     assert.equal((await platformLogout).status(), 204);
     await checkCookies(false, true);
     await restore(tenant, origin, tenantAuth, nextTenantOwner);

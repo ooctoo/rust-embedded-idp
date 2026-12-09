@@ -1,5 +1,6 @@
 """Run critical E2E with an owned disposable PG/reference-host fixture."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from shared_postgres_fixture import database
 from n2_ci_runtime import run_bounded, stop_process_group
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,7 +51,9 @@ def validate_report(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--image', required=True, help='explicit installed PostgreSQL 18 image')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--pg-container', help='running PostgreSQL 18 container (default: pg)')
+    source.add_argument('--image', help='explicit disposable PostgreSQL image for legacy isolated fixtures')
     parser.add_argument('--playwright', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path, help='new public result directory')
     args = parser.parse_args()
@@ -69,6 +73,7 @@ def main():
     def interrupted(signum, frame):
         raise RunInterrupted('E2E interrupted')
     checker_stopped = True
+    resources = ExitStack()
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         if not args.playwright.resolve().is_file():
@@ -77,10 +82,18 @@ def main():
                                   for name, command in [('node', ['node', '--version']),
                                                         ('pnpm', ['pnpm', '--version']),
                                                         ('rust', ['rustc', '--version'])]}
-        result['postgresImageId'] = subprocess.check_output(
-            ['docker', 'image', 'inspect', '--format={{.Id}}', args.image], text=True, timeout=15).strip()
+        if args.image:
+            result['postgresImageId'] = subprocess.check_output(
+                ['docker', 'image', 'inspect', '--format={{.Id}}', args.image], text=True, timeout=15).strip()
+            source_args = ['--image', args.image]
+        else:
+            db = resources.enter_context(database(args.pg_container or 'pg'))
+            env.update(IDP_UI_PG_CONTAINER=db.container, IDP_UI_FIXTURE_PG_URI=db.uri)
+            result['postgresImageId'] = subprocess.check_output(
+                ['docker', 'inspect', '--format={{.Image}}', db.container], text=True, timeout=15).strip()
+            source_args = ['--borrow-database']
         info = prepare(['python3', '-B', 'scripts/prepare_management_navigation.py',
-                        '--image', args.image, '--isolated-cookies'], env)
+                        *source_args, '--isolated-cookies'], env)
         fixture = Path(info['fixture_file']).resolve()
         if fixture.parent.parent != private or fixture.name != 'state.json':
             raise ValueError('unexpected fixture location')
@@ -122,6 +135,7 @@ def main():
                     run_bounded(['python3', '-B', 'scripts/prepare_management_navigation.py',
                                  '--cleanup', str(state)], cwd=ROOT, env=env,
                                 timeout=90, check=True)
+            resources.close()
             shutil.rmtree(private)
             result['cleanup'] = 'passed'
         except BaseException as error:

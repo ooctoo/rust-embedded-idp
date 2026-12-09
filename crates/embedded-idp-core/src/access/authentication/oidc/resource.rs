@@ -189,7 +189,7 @@ where
         // Acquire this shared client lock AFTER tenant/account/session locks, as
         // authorization and management do. Even inactive tokens reach this check.
         let client = self.client(tx)?;
-        if confidential && client.client_type != OidcClientType::ConfidentialWeb {
+        if confidential && !client.client_type.is_confidential() {
             return Err(TenantAuthError::InvalidClient);
         }
         crate::service::authenticate_client(

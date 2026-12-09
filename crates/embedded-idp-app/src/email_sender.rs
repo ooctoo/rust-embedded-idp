@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use embedded_idp_email::{EmailSendError, EmailSenderProvider, OutboundEmail};
-use lettre::message::{Mailbox, Message};
+use lettre::message::{header::ContentType, Mailbox, Message};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{SmtpTransport, Transport};
@@ -131,6 +131,7 @@ fn build_message(config: &EmailDeliveryConfig, email: &OutboundEmail) -> Result<
         .from(from)
         .date_now()
         .message_id(None)
+        .header(ContentType::TEXT_PLAIN)
         .subject(&email.subject);
 
     for recipient in &email.to {

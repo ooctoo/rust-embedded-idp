@@ -20,6 +20,7 @@ impl fmt::Debug for SecurityEmail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecurityEmailPurpose {
     PasswordRecovery,
+    PersonalVerification,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

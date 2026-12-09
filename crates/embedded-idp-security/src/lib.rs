@@ -11,6 +11,7 @@ pub use ed25519::RingEd25519Verifier;
 pub use jwk::{
     validate_ed25519_public_jwk, Ed25519PublicJwkParser, JwkValidationError, ValidatedEd25519Jwk,
 };
+pub use jwt::Rs256ClientAssertionVerifier;
 pub use jwt::{
     JwtConfigurationError, JwtService, JwtSigningAlgorithm, JwtSigningKey, MlDsaPublicKeyConfig,
     ProductionJwtConfig, Rs256JwtService, RsaPublicKeyConfig, RsaSigningKeyConfig,
@@ -26,3 +27,6 @@ mod abuse_admission;
 pub use abuse_admission::InMemoryAbuseAdmission;
 mod account_security;
 pub use account_security::{AccountSecurityKeySet, RingAccountSecurityCrypto};
+
+mod integration_credentials;
+pub use integration_credentials::RandomCredentialGenerator;

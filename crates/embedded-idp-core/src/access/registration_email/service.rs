@@ -46,6 +46,16 @@ pub trait RegistrationEmailService: Send + Sync {
         &self,
         command: RegistrationEmailCommand,
     ) -> Result<RegistrationEmailAccepted, RegistrationEmailError>;
+    fn register_with_username(
+        &self,
+        command: RegistrationEmailCommand,
+        username: Option<String>,
+    ) -> Result<RegistrationEmailAccepted, RegistrationEmailError> {
+        if username.is_some() {
+            return Err(RegistrationEmailError::InvalidInput("username"));
+        }
+        self.register_command(command)
+    }
     fn resend_command(&self, operation: Uuid, token: &str) -> Result<(), RegistrationEmailError>;
     fn verify_command(
         &self,

@@ -29,10 +29,11 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
             tx.commit().map_err(db)?;
             return Ok(result);
         }
+        let candidate = self.bind_fixed_candidate(&mut tx, prepared)?;
         let at = now(&mut tx)?;
         let expiry = at + self.policy.context_lifetime_secs;
         let permit = self.send_permit(&mut tx, prepared.subject(), at, true)?;
-        tx.execute(&format!("insert into {}(id,authority,product,tenant_id,subject,lookup_digest,seed,email_cipher,password_cipher,accepted_at,expires_at,deliverable,wrong_count,accepted_seq,prepared) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,1,false)",self.table("contexts")),&[&prepared.context(),&self.scope.authority,&self.scope.product,&self.scope.tenant,&prepared.subject().as_slice(),&prepared.lookup().as_slice(),&prepared.seed().as_slice(),&prepared.email_cipher(),&prepared.password_cipher(),&at,&expiry,&permit]).map_err(db)?;
+        tx.execute(&format!("insert into {}(id,authority,product,tenant_id,subject,lookup_digest,seed,email_cipher,password_cipher,accepted_at,expires_at,deliverable,wrong_count,accepted_seq,prepared) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,1,false)",self.table("contexts")),&[&prepared.context(),&self.scope.authority,&self.scope.product,&self.scope.tenant,&prepared.subject().as_slice(),&prepared.lookup().as_slice(),&prepared.seed().as_slice(),&prepared.email_cipher(),&candidate,&at,&expiry,&permit]).map_err(db)?;
         if permit {
             self.intent(&mut tx, prepared.context(), 1, kind, op, at)?
         }

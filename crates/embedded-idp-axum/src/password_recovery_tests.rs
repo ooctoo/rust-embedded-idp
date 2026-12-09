@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     body::{Body, Bytes},
-    http::Request,
+    http::{HeaderValue, Request},
 };
 use embedded_idp_core::access::{RecoveryCompleteError, RecoveryStartResult};
 use embedded_idp_core::AccessTokenPurpose;
@@ -180,6 +180,37 @@ async fn start_complete_and_result_use_fixed_shapes_without_cookie_auth() {
         method_not_allowed.headers()[header::CACHE_CONTROL],
         "no-store"
     );
+}
+
+#[tokio::test]
+async fn personal_recovery_requires_its_origin_and_uses_the_accepted_response() {
+    let fake = Arc::new(FakeRecovery::default());
+    let app = personal_password_recovery_router(
+        fake.clone(),
+        fake.clone(),
+        PersonalRecoveryHttpConfig {
+            allowed_origin: "https://idp.example.test".into(),
+        },
+    );
+    let cross_origin = app.clone().oneshot(json_request(
+        "/auth/personal/recovery/start",
+        r#"{"email":"person@example.test","operation_id":"00000000-0000-0000-0000-000000000001","receipt_secret":"receipt-secret"}"#,
+    )).await.unwrap();
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+
+    let mut request = json_request(
+        "/auth/personal/recovery/start",
+        r#"{"email":"person@example.test","operation_id":"00000000-0000-0000-0000-000000000001","receipt_secret":"receipt-secret"}"#,
+    );
+    request.headers_mut().insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://idp.example.test"),
+    );
+    let accepted = app.oneshot(request).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(body_json(accepted).await["handle"], "handle-secret");
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@ use crate::config::{SeedClientConfig, SeedConfidentialClientConfig};
 use crate::email_sender::AppEmailSenderProvider;
 use crate::scan_ui::scan_reference_ui_router;
 use axum::{http::StatusCode, routing::get, Extension, Json, Router};
+use embedded_idp_axum::integration_admin_router_with_grants;
 use embedded_idp_axum::*;
 use embedded_idp_core::{access::*, *};
 use embedded_idp_email::{DefaultVerificationEmailService, VerificationEmailConfig};
@@ -18,6 +19,36 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const BUSINESS_AUDIENCE: &str = "embedded-idp-business";
 const MANAGEMENT_CLIENT: &str = "idp-management";
+
+struct ReferenceLoginTheme(Arc<dyn HostedThemeProvider>);
+impl HostedLoginThemeProvider for ReferenceLoginTheme {
+    fn published(&self, tenant: &str, entry: &str) -> Option<HostedLoginTheme> {
+        let theme = self.0.published_theme(tenant, entry)?;
+        Some(HostedLoginTheme {
+            display_name: theme.fields.display_name,
+            description: theme.fields.tagline,
+            language: theme.fields.locale,
+            primary_color: theme.fields.primary_color,
+            logo_path: theme.asset_id.map(|id| format!("/branding/assets/{id}")),
+        })
+    }
+}
+
+struct ReferenceTenantCreationBudget(Arc<dyn AbuseAdmission>);
+impl PersonalTenantCreationBudget for ReferenceTenantCreationBudget {
+    fn admit(&self, actor: &PersonalActor, _: SystemTime) -> Result<(), AccessError> {
+        self.0
+            .admit_account(&format!("tenant-create/{}", actor.account_id))
+            .map_err(|e| match e {
+                AdmissionRejection::RateLimited => {
+                    AccessError::Conflict("personal_tenant_creation_quota")
+                }
+                AdmissionRejection::Unavailable => {
+                    AccessError::Store(StoreError::Backend("admission unavailable".into()))
+                }
+            })
+    }
+}
 
 #[derive(Clone)]
 struct RecoveryServices {
@@ -304,7 +335,17 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
                 crypto.clone(),
                 UuidV7IdGenerator,
             ));
-            let sender = if security.recovery_email {
+            let personal_mail = config.personal_account.as_ref().map(|entry| {
+                let outbox: Arc<dyn PersonalEmailOutboxService> =
+                    Arc::new(CorePersonalEmailOutboxService::new(
+                        store.clone(),
+                        SystemClock,
+                        crypto.clone(),
+                        UuidV7IdGenerator,
+                    ));
+                (outbox, entry.origin.clone())
+            });
+            let sender = if security.recovery_email || personal_mail.is_some() {
                 let email = config
                     .email_delivery
                     .clone()
@@ -330,6 +371,8 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
                 Some(crate::security_runtime::SecurityRuntimeJob {
                     service: outbox,
                     sender,
+                    recovery_email: security.recovery_email,
+                    personal: personal_mail,
                 }),
             )
         }
@@ -372,12 +415,181 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
         )
     };
     let access_admin = Arc::new(admin());
+    let branding = Arc::new(CoreHostedThemeService::new(
+        mode,
+        catalog.clone(),
+        store.clone(),
+        SystemClock,
+        UuidV7IdGenerator,
+    ));
+    let hosted_theme: Arc<dyn HostedLoginThemeProvider> =
+        Arc::new(ReferenceLoginTheme(branding.clone()));
     let accounts = Arc::new(
         CoreAccountSecurityService::new(admin(), config.embedded_idp.auth.clone())
             .map_err(|_| "invalid account security configuration")?
             .with_password_work_budget(password_work.clone()),
     );
-    let admin_routes = role_admin_router(mode, access_admin.clone())
+    let mut router = health_router(
+        store.clone(),
+        catalog.clone(),
+        config
+            .account_security
+            .as_ref()
+            .map(|security| (adapter.clone(), mode, security.authority.clone())),
+    );
+    let mut scan_cleanup = Vec::new();
+    if let Some(personal) = &config.personal_account {
+        if !store.has_v4_governance() {
+            return Err("personal accounts require a prepared V4 schema".into());
+        }
+        let security = config
+            .account_security
+            .as_ref()
+            .ok_or("personal account crypto is required")?;
+        let crypto = security.load_crypto()?;
+        let mut personal_auth = config.embedded_idp.auth.clone();
+        personal_auth.allow_local_registration = true;
+        let personal_service: Arc<dyn PersonalAccountService> = Arc::new(
+            CorePersonalAccountService::new(
+                mode,
+                store.clone(),
+                SystemClock,
+                crypto.clone(),
+                UuidV7IdGenerator,
+                personal_auth,
+            )
+            .map_err(|_| "invalid personal account configuration")?
+            .with_password_work_budget(password_work.clone()),
+        );
+        let cookies = PersonalCookieConfig {
+            cookie_name: personal.cookie_name.clone(),
+            allowed_origin: personal.origin.clone(),
+            secure: personal.origin.starts_with("https://"),
+        };
+        if let Some(services) = recovery.as_ref() {
+            router = router.merge(personal_password_recovery_router(
+                services.start.clone(),
+                services.completion.clone(),
+                PersonalRecoveryHttpConfig {
+                    allowed_origin: personal.origin.clone(),
+                },
+            ));
+        }
+        router = router
+            .merge(crate::admin_ui::personal_portal_router(recovery.is_some())?)
+            .merge(personal_account_router(
+                personal_service.clone(),
+                cookies.clone(),
+            ))
+            .merge(personal_tenant_router(
+                personal_service,
+                Arc::new(CorePersonalTenantOnboardingService::new(
+                    mode,
+                    catalog.clone(),
+                    store.clone(),
+                    SystemClock,
+                    UuidV7IdGenerator,
+                    ReferenceTenantCreationBudget(abuse.clone()),
+                )),
+                Arc::new(CoreTenantJoinService::new(
+                    store.clone(),
+                    Arc::new(crypto),
+                    SystemClock,
+                    UuidV7IdGenerator,
+                )),
+                cookies,
+            ));
+    }
+    let mut integration_profiles = Vec::new();
+    if config.reference_business.is_none() {
+        let mut oidc_entries = std::collections::BTreeMap::new();
+        let mut hosted_entries = std::collections::BTreeMap::new();
+        let mut oidc_profiles = std::collections::BTreeMap::new();
+        for entry in &config.business_entries {
+            let (routes, oidc, cleanup) = ordinary_business_routes(
+                config,
+                entry,
+                &store,
+                &catalog,
+                &key,
+                &admission_providers,
+                &scan_ciphers,
+                &password_work,
+                session_revocation.clone(),
+                password_change.clone(),
+                recovery.clone(),
+                hosted_theme.clone(),
+                &mut integration_profiles,
+            )?;
+            if let Some(job) = cleanup {
+                scan_cleanup.push(job);
+            }
+            if let Some(oidc) = oidc {
+                if let Some(hosted) = &oidc.hosted {
+                    hosted_entries.insert(entry.client_id.clone(), hosted.clone());
+                }
+                oidc_entries.insert(entry.client_id.clone(), oidc);
+                let (audience, path) = entry
+                    .device
+                    .as_ref()
+                    .map(|d| (d.audience.as_str(), d.paths.oidc_token.as_str()))
+                    .unwrap_or((BUSINESS_AUDIENCE, "/oidc/token"));
+                oidc_profiles.insert(
+                    entry.client_id.clone(),
+                    TenantOidcHttpConfig::new(audience, path)
+                        .map_err(|_| "invalid OIDC device profile")?,
+                );
+            }
+            router = if entry.mount_prefix.is_empty() {
+                router.merge(routes)
+            } else {
+                router.nest(&entry.mount_prefix, routes)
+            };
+        }
+        if !hosted_entries.is_empty() {
+            let signup_paths: std::collections::BTreeMap<_, _> = config
+                .business_entries
+                .iter()
+                .filter(|entry| entry.registration_enabled)
+                .map(|entry| {
+                    (
+                        entry.login_entry.clone(),
+                        format!("{}/auth/signup/", entry.mount_prefix),
+                    )
+                })
+                .collect();
+            let signup_store = store.clone();
+            let hosted_config = HostedLoginHttpConfig::new(&config.embedded_idp.issuer)?
+                .with_signup_link(move |tenant, entry| {
+                    let path = signup_paths.get(entry)?;
+                    signup_store
+                        .fixed_signup_form(tenant, entry)
+                        .ok()
+                        .flatten()
+                        .map(|_| path.clone())
+                });
+            router = router.merge(hosted_login_router(
+                hosted_config,
+                hosted_entries,
+                hosted_theme.clone(),
+            ));
+        }
+        if !oidc_entries.is_empty() {
+            let dispatcher = Arc::new(crate::oidc_dispatch::OidcDispatch {
+                entries: oidc_entries,
+                tokens: tokens(false)?,
+            });
+            let (jwks, etag) = business_metadata.clone().ok_or("missing OIDC metadata")?;
+            router = router
+                .merge(tenant_oidc_authorization_router_with_profiles(
+                    dispatcher.clone(),
+                    oidc_profiles,
+                ))
+                .merge(tenant_oidc_protocol_resource_router(dispatcher))
+                .merge(oidc_metadata_router(config, jwks, etag));
+        }
+    }
+    let mut admin_routes = role_admin_router(mode, access_admin.clone())
         .merge(role_binding_admin_router(mode, access_admin.clone()))
         .merge(account_admin_router(mode, access_admin.clone()))
         .merge(account_security_admin_router(accounts.clone()))
@@ -391,11 +603,209 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
         .merge(access_diagnostic_router(mode, access_admin.clone()))
         .merge(audit_admin_router(mode, access_admin.clone()))
         .merge(tenant_device_admin_router(mode, access_admin.clone()))
-        .merge(tenant_session_admin_router(mode, access_admin))
+        .merge(tenant_session_admin_router(mode, access_admin.clone()))
         .merge(client_admin_router(Arc::new(CoreClientAdminService::new(
             admin(),
             BudgetedClientSecretCodec::new(PhcClientSecretCodec, password_work.clone()),
         ))));
+    if store.has_v4_governance() {
+        admin_routes = admin_routes.merge(tenant_governance_router(mode, access_admin.clone()));
+        if mode == TenancyMode::Enabled {
+            admin_routes = admin_routes.merge(tenant_branding_router(mode, branding.clone()));
+            router = router.merge(public_branding_assets_router(branding.clone()));
+            admin_routes = admin_routes.merge(oidc_login_profile_admin_router(access_admin));
+            if let Some(security) = &config.account_security {
+                let service = CoreRegistrationPolicyAdmin::new(
+                    admin(),
+                    Arc::new(security.load_crypto()?),
+                    Duration::from_secs(7 * 86400),
+                )
+                .map_err(|_| "invalid registration policy configuration")?;
+                admin_routes = admin_routes.merge(tenant_registration_settings_router(
+                    Arc::new(service),
+                    config.personal_account.as_ref().map(|p| p.origin.clone()),
+                ));
+            }
+        }
+    }
+    if let Some(integration) = &config.integration_decisions {
+        use embedded_idp_core::access::integration_credentials::*;
+        adapter.inspect_integration_decisions(mode).map_err(|_| {
+            "integration_decisions_v3 is not ready; run integration-decisions-init --config <path>"
+        })?;
+        if integration.decisions_enabled {
+            adapter
+                .inspect_integration_grants(integration.enforce_user_grants)
+                .map_err(|_| "active scoped application services require enforce_user_grants")?;
+        }
+        adapter
+            .inspect_integration_oauth(integration.oauth.is_some())
+            .map_err(|_| {
+                "integration OAuth requires its prepared storage and compatible configuration"
+            })?;
+        let usage_sink = if integration.usage_enabled {
+            adapter.inspect_integration_usage().map_err(|_| {
+                "integration_usage_v1 is not ready; run integration-decisions-init --config <path>"
+            })?;
+            let (sink, mut receiver) = tokio::sync::mpsc::channel::<CredentialUsageEvent>(256);
+            let usage_store = store.clone();
+            std::thread::Builder::new()
+                .name("integration-usage".into())
+                .spawn(move || {
+                    let mut cleaned_at = 0;
+                    while let Some(event) = receiver.blocking_recv() {
+                        if event.observed_at.saturating_sub(cleaned_at) >= 3600 {
+                            if usage_store
+                                .purge_integration_usage(
+                                    event.observed_at.saturating_sub(30 * 86400 + 3600),
+                                )
+                                .is_ok()
+                            {
+                                cleaned_at = event.observed_at;
+                            }
+                        }
+                        if usage_store.record(&event).is_err() {
+                            eprintln!("integration usage event was not persisted");
+                        }
+                    }
+                })
+                .map_err(|_| "unable to start integration usage worker")?;
+            Some(sink)
+        } else {
+            None
+        };
+        let limits = integration.admin_action_limits.clone();
+        let credentials = Arc::new(
+            CoreCredentialService::new(
+                store.clone(),
+                BudgetedClientSecretCodec::new(PhcClientSecretCodec, password_work.clone()),
+                SystemClock,
+                RandomCredentialGenerator,
+                CredentialPolicy::default(),
+            )
+            .with_binding_directory(integration.binding_options.is_some())
+            .with_admin_policy(move |context, _, action| {
+                use crate::composition_config::IntegrationAdminLimit;
+                match limits.get(&context.actor.subject_id) {
+                    Some(IntegrationAdminLimit::ReadOnly) => action == CredentialAction::Read,
+                    Some(IntegrationAdminLimit::RotateOnly) => action != CredentialAction::Manage,
+                    None => true,
+                }
+            }),
+        );
+        let oauth = if let Some(settings) = &integration.oauth {
+            let service = embedded_idp_core::access::integration_oauth::CoreIntegrationOAuth::new(
+                credentials.clone(),
+                Arc::new(store.clone()),
+                Arc::new(RandomCredentialGenerator),
+                Arc::new(SystemClock),
+                settings.audience.clone(),
+            );
+            let service = if settings.private_key_jwt {
+                service.with_client_assertions(
+                    settings.issuer.clone(),
+                    Arc::new(Rs256ClientAssertionVerifier),
+                )
+            } else {
+                service
+            };
+            let service = Arc::new(if settings.mtls.is_some() {
+                service.with_mutual_tls()
+            } else {
+                service
+            });
+            let oauth_routes = integration_oauth_router(service.clone(), settings.metadata()?);
+            let oauth_routes = if let Some(sink) = &usage_sink {
+                oauth_routes.layer(Extension(sink.clone()))
+            } else {
+                oauth_routes
+            };
+            router = router.merge(oauth_routes);
+            Some(service)
+        } else {
+            None
+        };
+        let mut profiles = IntegrationProfiles::new(integration_profiles)
+            .map_err(|_| "invalid integration token profile registry")?;
+        if let Some(options) = &integration.binding_options {
+            profiles = profiles
+                .with_registration_options(options.iter().map(|option| {
+                    (
+                        option.tenant_id.clone(),
+                        option.business_id.clone(),
+                        option.token_profile.clone(),
+                    )
+                }))
+                .map_err(|_| "invalid integration binding registry")?;
+        }
+        if integration.enforce_user_grants {
+            profiles = profiles.with_user_preauthorization(
+                integration.user_preauthorizations.iter().map(|grant| {
+                    (
+                        (
+                            grant.tenant_id.clone(),
+                            grant.account_id.clone(),
+                            grant.token_profile.clone(),
+                        ),
+                        grant.scopes.clone(),
+                    )
+                }),
+            );
+        }
+        let profiles = Arc::new(profiles);
+        if integration.admin_enabled {
+            let integration_admin = integration_admin_router_with_grants(
+                mode,
+                credentials.clone(),
+                profiles.clone(),
+                integration.enforce_user_grants,
+            );
+            let integration_admin = if integration.usage_enabled {
+                integration_admin.layer(Extension(IntegrationUsageReader(Arc::new(store.clone()))))
+            } else {
+                integration_admin
+            };
+            let integration_admin = if let Some(oauth) = &oauth {
+                integration_admin.layer(Extension(IntegrationOAuthAdmin(
+                    oauth.clone(),
+                    mode,
+                    integration
+                        .oauth
+                        .as_ref()
+                        .expect("OAuth configuration")
+                        .metadata()?,
+                )))
+            } else {
+                integration_admin
+            };
+            admin_routes = admin_routes.merge(integration_admin);
+        }
+        if integration.decisions_enabled {
+            let decisions = CoreIntegrationDecisions::new(
+                credentials,
+                profiles,
+                Arc::new(CoreAccessService::new(mode, catalog.clone(), store.clone())),
+            )
+            .with_user_info(Arc::new(store.clone()));
+            let decisions = if integration.enforce_user_grants {
+                decisions.with_user_grants()
+            } else {
+                decisions
+            };
+            let decisions = if let Some(oauth) = oauth {
+                decisions.with_application_oauth(oauth)
+            } else {
+                decisions
+            };
+            let resources = integration_decisions_router(Arc::new(decisions));
+            let resources = if let Some(sink) = usage_sink {
+                resources.layer(Extension(sink))
+            } else {
+                resources
+            };
+            router = router.merge(resources);
+        }
+    }
     let management_auth = |browser: bool| {
         let auth = CoreManagementAuthenticationService::new(
             mode,
@@ -498,14 +908,6 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
             http.clone(),
         )?);
     }
-    let mut router = health_router(
-        store.clone(),
-        catalog.clone(),
-        config
-            .account_security
-            .as_ref()
-            .map(|security| (adapter.clone(), mode, security.authority.clone())),
-    );
     router = if config.management.mount_prefix.is_empty() {
         router.merge(management_routes)
     } else {
@@ -536,63 +938,15 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
                     .as_ref()
                     .is_some_and(|security| security.recovery_email),
             },
+            mode == TenancyMode::Enabled && store.has_v4_governance(),
+            config
+                .integration_decisions
+                .as_ref()
+                .is_some_and(|config| config.admin_enabled),
         )?;
         router = router.merge(ui);
     }
     let Some(reference) = &config.reference_business else {
-        let mut scan_cleanup = Vec::new();
-        let mut oidc_entries = std::collections::BTreeMap::new();
-        let mut oidc_profiles = std::collections::BTreeMap::new();
-        for entry in &config.business_entries {
-            let (routes, oidc, cleanup) = ordinary_business_routes(
-                config,
-                entry,
-                &store,
-                &catalog,
-                &key,
-                &admission_providers,
-                &scan_ciphers,
-                &password_work,
-                session_revocation.clone(),
-                password_change.clone(),
-                recovery.clone(),
-            )?;
-            if let Some(job) = cleanup {
-                scan_cleanup.push(job);
-            }
-            if let Some(oidc) = oidc {
-                oidc_entries.insert(entry.client_id.clone(), oidc);
-                let (audience, path) = entry
-                    .device
-                    .as_ref()
-                    .map(|d| (d.audience.as_str(), d.paths.oidc_token.as_str()))
-                    .unwrap_or((BUSINESS_AUDIENCE, "/oidc/token"));
-                oidc_profiles.insert(
-                    entry.client_id.clone(),
-                    TenantOidcHttpConfig::new(audience, path)
-                        .map_err(|_| "invalid OIDC device profile")?,
-                );
-            }
-            router = if entry.mount_prefix.is_empty() {
-                router.merge(routes)
-            } else {
-                router.nest(&entry.mount_prefix, routes)
-            };
-        }
-        if !oidc_entries.is_empty() {
-            let dispatcher = Arc::new(crate::oidc_dispatch::OidcDispatch {
-                entries: oidc_entries,
-                tokens: tokens(false)?,
-            });
-            let (jwks, etag) = business_metadata.ok_or("missing OIDC metadata")?;
-            router = router
-                .merge(tenant_oidc_authorization_router_with_profiles(
-                    dispatcher.clone(),
-                    oidc_profiles,
-                ))
-                .merge(tenant_oidc_protocol_resource_router(dispatcher))
-                .merge(oidc_metadata_router(config, jwks, etag));
-        }
         return Ok(AppComposition {
             router: with_abuse_admission(with_anonymous_login_budget(router, login_http), abuse),
             scan_cleanup,
@@ -698,6 +1052,14 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
     )
     .map_err(|_| "invalid registration configuration")?
     .with_password_work_budget(password_work.clone());
+    let registration = if matches!(
+        config.business_entries[0].policy,
+        LoginTenantPolicy::Fixed { .. }
+    ) {
+        registration.with_fixed_signup_entry(config.business_entries[0].login_entry.clone())
+    } else {
+        registration
+    };
     let email_config = config
         .email_delivery
         .as_ref()
@@ -932,7 +1294,16 @@ pub fn build_composition(config: &AppConfig) -> Result<AppComposition, String> {
 
 fn oidc_metadata_router(config: &AppConfig, jwks: serde_json::Value, etag: String) -> Router {
     let issuer = config.embedded_idp.issuer.trim_end_matches('/');
-    let discovery = json!({"issuer":config.embedded_idp.issuer,"authorization_endpoint":format!("{issuer}/oidc/authorize"),"token_endpoint":format!("{issuer}/oidc/token"),"jwks_uri":format!("{issuer}/oidc/jwks"),"userinfo_endpoint":format!("{issuer}/oidc/userinfo"),"introspection_endpoint":format!("{issuer}/oidc/introspect"),"revocation_endpoint":format!("{issuer}/oidc/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":[config.signing_algorithm.name()],"code_challenge_methods_supported":["S256"],"scopes_supported":["openid","profile","email"],"token_endpoint_auth_methods_supported":["none","client_secret_basic","client_secret_post"]});
+    let supported_scopes = if config
+        .integration_decisions
+        .as_ref()
+        .is_some_and(|i| i.enforce_user_grants)
+    {
+        vec!["openid", "profile", "email", "integration.entitlements"]
+    } else {
+        vec!["openid", "profile", "email"]
+    };
+    let discovery = json!({"issuer":config.embedded_idp.issuer,"authorization_endpoint":format!("{issuer}/oidc/authorize"),"token_endpoint":format!("{issuer}/oidc/token"),"jwks_uri":format!("{issuer}/oidc/jwks"),"userinfo_endpoint":format!("{issuer}/oidc/userinfo"),"introspection_endpoint":format!("{issuer}/oidc/introspect"),"revocation_endpoint":format!("{issuer}/oidc/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":[config.signing_algorithm.name()],"code_challenge_methods_supported":["S256"],"scopes_supported":supported_scopes,"token_endpoint_auth_methods_supported":["none","client_secret_basic","client_secret_post"]});
     Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -951,6 +1322,7 @@ fn oidc_metadata_router(config: &AppConfig, jwks: serde_json::Value, etag: Strin
                         [
                             ("etag", etag),
                             ("cache-control", "public, max-age=300".into()),
+                            ("access-control-allow-origin", "*".into()),
                         ],
                         Json(data),
                     )
@@ -974,6 +1346,8 @@ fn ordinary_business_routes(
     session_revocation: Option<Arc<dyn SelfSessionRevocationService>>,
     password_change: Option<Arc<dyn SelfPasswordChangeService>>,
     recovery: Option<RecoveryServices>,
+    hosted_theme: Arc<dyn HostedLoginThemeProvider>,
+    integration_profiles: &mut Vec<IntegrationProfile>,
 ) -> Result<
     (
         Router,
@@ -995,6 +1369,9 @@ fn ordinary_business_routes(
     let browser_ttl = browser_http
         .as_ref()
         .and_then(|http| http.client_config().session_ttl_secs);
+    let protected_integration = config.integration_decisions.as_ref().filter(|integration| {
+        integration.enforce_user_grants && integration.token_profiles.contains(&entry.login_entry)
+    });
     let auth_for = |browser: bool, require_device_proof: bool| {
         let ttl = if browser { browser_ttl } else { None };
         let tokens = JwtService::from_signing_key(
@@ -1016,6 +1393,13 @@ fn ordinary_business_routes(
             AccessTokenPurpose::Business,
         )
         .map_err(|_| "invalid business token configuration")?;
+        let tokens = if protected_integration.is_some() {
+            tokens
+                .with_additional_scopes("integration.entitlements")
+                .map_err(|_| "invalid integration token issuer scope")?
+        } else {
+            tokens
+        };
         let auth = CoreTenantAuthenticationService::new(
             config.tenancy_mode,
             config.embedded_idp.auth.clone(),
@@ -1094,6 +1478,19 @@ fn ordinary_business_routes(
         .map_err(|_| "invalid entry device proof configuration")
     };
     let service = Arc::new(auth(false)?);
+    if config
+        .integration_decisions
+        .as_ref()
+        .is_some_and(|i| i.token_profiles.contains(&entry.login_entry))
+    {
+        integration_profiles.push(IntegrationProfile {
+            token_profile: entry.login_entry.clone(),
+            client_id: entry.client_id.clone(),
+            issuer: config.embedded_idp.issuer.clone(),
+            audience: BUSINESS_AUDIENCE.into(),
+            authentication: service.clone(),
+        });
+    }
     let logout = CoreTenantOidcService::new(
         auth(false)?,
         config.embedded_idp.issuer.clone(),
@@ -1104,15 +1501,38 @@ fn ordinary_business_routes(
     .map_err(|_| "invalid business logout configuration")?;
     let oidc = if entry.oidc_enabled {
         let protocol = || {
-            CoreTenantOidcService::new(
+            let scopes = if protected_integration.is_some() {
+                "openid profile email integration.entitlements"
+            } else {
+                "openid profile email"
+            };
+            let service = CoreTenantOidcService::new(
                 auth(false)?,
                 config.embedded_idp.issuer.clone(),
                 config.embedded_idp.oidc.clone(),
-                "openid profile email".into(),
+                scopes.into(),
                 BudgetedClientSecretCodec::new(PhcClientSecretCodec, password_work.clone()),
             )
-            .map(|s| s.with_required_s256_pkce())
-            .map_err(|_| "invalid business OIDC configuration".to_string())
+            .map_err(|_| "invalid business OIDC configuration".to_string())?
+            .with_required_s256_pkce();
+            Ok::<_, String>(if let Some(integration) = protected_integration {
+                let grants: Vec<_> = integration
+                    .user_preauthorizations
+                    .iter()
+                    .filter(|grant| grant.token_profile == entry.login_entry)
+                    .cloned()
+                    .collect();
+                service.with_scope_authorization(move |tenant, account, scope| {
+                    scope == "openid"
+                        || grants.iter().any(|grant| {
+                            grant.tenant_id == tenant
+                                && grant.account_id == account
+                                && grant.scopes.contains(scope)
+                        })
+                })
+            } else {
+                service
+            })
         };
         let authorization: Arc<dyn TenantOidcAuthorizationService> = if entry.device.is_some() {
             Arc::new(CoreTenantOidcAuthorizationService::new(
@@ -1123,6 +1543,15 @@ fn ordinary_business_routes(
             Arc::new(protocol()?)
         };
         Some(crate::oidc_dispatch::OidcEntry {
+            hosted: if store.has_v4_governance()
+                && config.tenancy_mode == TenancyMode::Enabled
+                && matches!(entry.policy, LoginTenantPolicy::Fixed { .. })
+                && !entry.require_device_proof
+            {
+                Some(Arc::new(protocol()?))
+            } else {
+                None
+            },
             authorization,
             resource: Arc::new(protocol()?),
         })
@@ -1317,6 +1746,11 @@ fn ordinary_business_routes(
         )
         .map_err(|_| "invalid registration configuration")?
         .with_password_work_budget(password_work.clone());
+        let registration = if matches!(entry.policy, LoginTenantPolicy::Fixed { .. }) {
+            registration.with_fixed_signup_entry(entry.login_entry.clone())
+        } else {
+            registration
+        };
         let email_config = config
             .email_delivery
             .as_ref()
@@ -1329,8 +1763,22 @@ fn ordinary_business_routes(
                 subject: email_config.subject.clone(),
             },
         ));
+        let registration = Arc::new(registration);
+        if store.has_v4_governance() {
+            if let (LoginTenantPolicy::Fixed { tenant_id }, Some(return_url)) =
+                (&entry.policy, &entry.signup_return_url)
+            {
+                routes = routes.merge(crate::admin_ui::fixed_signup_router(
+                    registration.clone(),
+                    tenant_id.clone(),
+                    entry.login_entry.clone(),
+                    return_url.clone(),
+                    hosted_theme,
+                )?);
+            }
+        }
         routes = routes.merge(
-            tenant_registration_router(Arc::new(registration), entry.policy.clone(), email)
+            tenant_registration_router(registration, entry.policy.clone(), email)
                 .map_err(|_| "invalid registration routes")?,
         );
     }

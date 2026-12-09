@@ -87,7 +87,7 @@ pub(crate) fn snapshot<C: PgExecutor>(
         .map_err(db_error)?;
     let access_mode = parse_mode(access.get("tenancy_mode"))?;
     let access_schema_version: String = access.get("module_version");
-    if access_schema_version != "tenant_v6" {
+    if !crate::access::supported_access_version(&access_schema_version) {
         return Err(StoreError::Conflict("registration_email.access_version"));
     }
     let database_name = client

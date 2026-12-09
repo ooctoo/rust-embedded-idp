@@ -1,3 +1,6 @@
+mod brand_logo;
+mod hosted_login;
+pub use hosted_login::*;
 mod self_sessions;
 pub use self_sessions::{management_self_session_router, self_session_router};
 mod self_session_revocation;
@@ -10,7 +13,8 @@ pub use self_password_change::{
 };
 mod password_recovery;
 pub use password_recovery::{
-    browser_password_recovery_router, management_password_recovery_router, password_recovery_router,
+    browser_password_recovery_router, management_password_recovery_router,
+    password_recovery_router, personal_password_recovery_router, PersonalRecoveryHttpConfig,
 };
 mod http_transport;
 pub use http_transport::HttpTransportPolicy;
@@ -28,12 +32,32 @@ pub use device_scan_login::{
 };
 mod management_auth;
 pub use management_auth::management_router;
+mod integration_decisions;
+pub use integration_decisions::{integration_decisions_router, CredentialUsageSink};
+mod integration_oauth;
+pub use integration_oauth::{
+    integration_oauth_router, IntegrationOAuthAdmin, IntegrationOAuthMetadata,
+};
+mod integration_admin;
+pub use integration_admin::{
+    integration_admin_router, integration_admin_router_with_grants, IntegrationUsageReader,
+};
+mod personal_account;
+mod personal_tenant;
+mod tenant_registration_settings;
+pub use personal_account::{personal_account_router, PersonalCookieConfig};
+pub use personal_tenant::personal_tenant_router;
+pub use tenant_registration_settings::tenant_registration_settings_router;
 mod access_diagnostic;
 pub use access_diagnostic::access_diagnostic_router;
 mod audit_admin;
 pub use audit_admin::audit_admin_router;
 mod security_admin;
+mod tenant_governance;
+pub use tenant_governance::tenant_governance_router;
+mod tenant_branding;
 pub use security_admin::security_admin_router;
+pub use tenant_branding::{public_branding_assets_router, tenant_branding_router};
 mod permission_admin;
 pub use permission_admin::permission_admin_router;
 mod role_binding_admin;
@@ -46,6 +70,8 @@ mod account_security_admin;
 pub use account_security_admin::account_security_admin_router;
 mod account_admin;
 pub use account_admin::account_admin_router;
+mod oidc_login_profile_admin;
+pub use oidc_login_profile_admin::oidc_login_profile_admin_router;
 mod client_admin;
 pub use client_admin::client_admin_router;
 mod admin_api;

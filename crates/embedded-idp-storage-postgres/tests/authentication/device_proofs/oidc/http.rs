@@ -350,3 +350,141 @@ fn http_oidc_device_exchange_binds_raw_form_tenant_and_rolls_back_failures() {
         );
     }
 }
+
+fn spa_database() -> Db {
+    let mode = TenancyMode::Enabled;
+    let db = Db::with_pqc(mode, true);
+    prepare(&db);
+    let s = db.schema();
+    let mut conn = db.adapter.connect().unwrap();
+    // The dedicated registration is a new client. The prepare helper's fixture
+    // has no sessions yet, so give it a separate legacy ID before upgrading.
+    conn.execute(
+        &format!("update {s}.oidc_clients set client_id='legacy' where client_id='web'"),
+        &[],
+    )
+    .unwrap();
+    db.adapter.upgrade_access_schema_v4(mode).unwrap();
+    conn.batch_execute(&format!(r#"
+        insert into {s}.oidc_clients(client_id,client_name,redirect_uris_json,client_type,pkce_required,created_at_epoch)
+        values('web','Web SPA','["https://reports.test/callback"]','profile_public',true,1);
+        insert into {s}.oidc_login_profiles(client_id,tenant_id,login_entry,issuer,channel,
+            approved_redirect_uris,approved_browser_origins,redirect_uris,browser_origins,enabled,version)
+        values('web','t1','oidc','https://idp.example.test','web_spa',
+            array['https://reports.test/callback'],array['https://reports.test'],
+            array['https://reports.test/callback'],array['https://reports.test'],true,1);"#)).unwrap();
+    drop(conn);
+    db
+}
+
+#[test]
+#[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn oidc_login_channel_spa_http_origin_revoke_and_no_persisted_refresh() {
+    let db = spa_database();
+    let s = db.schema();
+    let mut conn = db.adapter.connect().unwrap();
+    let session = password_session(entry(&db, "t1").login(password()).unwrap());
+    let router = app(&db, "t1", false);
+    let path = authorize_path().replace(
+        "http%3A%2F%2F127.0.0.1%3A49152%2Fcallback",
+        "https%3A%2F%2Freports.test%2Fcallback",
+    );
+    let authorize = || {
+        let (status, h, _) = send(
+            &router,
+            "GET",
+            &path,
+            "",
+            &bearer(&session.tokens.access_token),
+        );
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        let uri = h[header::LOCATION].to_str().unwrap();
+        assert!(uri.starts_with("https://reports.test/callback?code="));
+        SecretString::new(
+            uri.split("?code=")
+                .nth(1)
+                .unwrap()
+                .split('&')
+                .next()
+                .unwrap(),
+        )
+    };
+    let redeem = |code: &SecretString, origin: &'static str| {
+        let body = form(code, true).replace(
+            "http%3A%2F%2F127.0.0.1%3A49152%2Fcallback",
+            "https%3A%2F%2Freports.test%2Fcallback",
+        );
+        let mut h = HeaderMap::new();
+        h.insert(header::ORIGIN, header::HeaderValue::from_static(origin));
+        send(&router, "POST", TOKEN, &body, &h)
+    };
+    let code = authorize();
+    let count_before = count(&db, "refresh_tokens");
+    let wrong = redeem(&code, "https://reports.test:8443");
+    assert_eq!(wrong.0, StatusCode::BAD_REQUEST);
+    assert!(!wrong.1.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    let (status, h, out) = redeem(&code, "https://reports.test");
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        h[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        "https://reports.test"
+    );
+    assert!(out["access_token"].is_string() && out["id_token"].is_string());
+    assert!(out.get("refresh_token").is_none() && out.get("refresh_token_version").is_none());
+    assert_eq!(count(&db, "refresh_tokens"), count_before);
+    let stale = authorize();
+    conn.execute(&format!("update {s}.oidc_login_profiles set enabled=false,version=version+1 where client_id='web'"),&[]).unwrap();
+    assert_ne!(redeem(&stale, "https://reports.test").0, StatusCode::OK);
+    assert!(unused(&db, &stale));
+}
+
+#[test]
+#[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn oidc_login_channel_confidential_web_and_native_exchange_registered_callbacks() {
+    use embedded_idp_core::OidcLoginChannel;
+    for (channel,registered,actual,identity) in [
+        (OidcLoginChannel::WebBff,"https://bff.test/backend/callback","https://bff.test/backend/callback",None),
+        (OidcLoginChannel::DesktopLoopback,"http://127.0.0.1/callback","http://127.0.0.1:57124/callback",None),
+        (OidcLoginChannel::NativePrivate,"com.example.report:/callback","com.example.report:/callback",Some("com.example.report")),
+        (OidcLoginChannel::IosHttps,"https://app.test/ios","https://app.test/ios",Some("ABCD123456.com.example.report")),
+        (OidcLoginChannel::AndroidHttps,"https://app.test/android","https://app.test/android",Some("com.example.report@0000000000000000000000000000000000000000000000000000000000000000")),
+    ] {
+        let mode=TenancyMode::Enabled;
+        let db=Db::with_pqc(mode,true);
+        prepare(&db);
+        let s=db.schema();
+        let mut conn=db.adapter.connect().unwrap();
+        conn.execute(&format!("update {s}.oidc_clients set client_id='legacy' where client_id='web'"),&[]).unwrap();
+        db.adapter.upgrade_access_schema_v4(mode).unwrap();
+        let confidential=channel==OidcLoginChannel::WebBff;
+        let kind=if confidential {"profile_confidential"}else{"profile_public"};
+        let secret=confidential.then_some("synthetic-secret-hash");
+        let uris=vec![registered.to_string()];
+        conn.execute(&format!("insert into {s}.oidc_clients(client_id,client_name,redirect_uris_json,client_type,
+             pkce_required,client_secret_hash,created_at_epoch) values('web','channel',$1,$2,true,$3,1)"),
+             &[&serde_json::to_string(&uris).unwrap(),&kind,&secret]).unwrap();
+        conn.execute(&format!("insert into {s}.oidc_login_profiles(client_id,tenant_id,login_entry,issuer,channel,application_identity,
+             approved_redirect_uris,approved_browser_origins,redirect_uris,browser_origins,enabled,version)
+             values('web','t1','oidc','https://idp.example.test',$1,$2,$3,'{{}}',$3,'{{}}',true,1)"),
+             &[&channel.as_str(),&identity,&uris]).unwrap();
+        let initial=password_session(entry(&db,"t1").login(password()).unwrap());
+        let service=oidc(&db,"t1",false);
+        let mut authorize=request("openid");
+        authorize.redirect_uri=actual.to_string();
+        let grant=service.authorize(actor(&initial.session),authorize.clone()).unwrap();
+        let mut cmd=exchange(grant.code);
+        cmd.redirect_uri=actual.to_string();
+        if confidential {
+            assert!(service.exchange(cmd.clone()).is_err());
+            cmd.client_secret=Some(SecretString::new("synthetic-client-secret"));
+        }
+        assert!(service.exchange(TenantCodeExchange{redirect_uri:format!("{actual}/other"),..cmd.clone()}).is_err());
+        assert!(service.exchange(cmd).unwrap().login.tokens.refresh_token.is_some());
+        if channel==OidcLoginChannel::DesktopLoopback {
+            authorize.redirect_uri="http://localhost:57124/callback".into();
+            assert!(service.authorize(actor(&initial.session),authorize).is_err());
+        }
+    }
+}
+
+mod hosted;

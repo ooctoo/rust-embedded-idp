@@ -7,14 +7,14 @@ use crate::{access::MembershipStatus, AccountStatus};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationEmailAccountSnapshot {
     pub status: Option<AccountStatus>,
-    pub registration_tenant: String,
+    pub registration_tenant: Option<String>,
     pub invalidated_at: i64,
 }
 
 impl RegistrationEmailAccountSnapshot {
     pub fn permits_registration(&self, tenant: &str, accepted_at: i64) -> bool {
         self.status == Some(AccountStatus::PendingVerification)
-            && self.registration_tenant == tenant
+            && self.registration_tenant.as_deref() == Some(tenant)
             && accepted_at > self.invalidated_at
     }
 }
@@ -65,7 +65,7 @@ mod tests {
     fn pending() -> RegistrationEmailAccountSnapshot {
         RegistrationEmailAccountSnapshot {
             status: Some(AccountStatus::PendingVerification),
-            registration_tenant: "t1".into(),
+            registration_tenant: Some("t1".into()),
             invalidated_at: 3,
         }
     }
@@ -165,6 +165,24 @@ mod tests {
                 None
             ));
         }
+    }
+
+    #[test]
+    fn a_personal_account_without_registration_tenant_cannot_enter_tenant_email_registration() {
+        let personal = RegistrationEmailAccountSnapshot {
+            status: Some(AccountStatus::PendingVerification),
+            registration_tenant: None,
+            invalidated_at: 0,
+        };
+        assert!(!registration_email_can_prepare(
+            "t1",
+            8,
+            Some(&personal),
+            Some(active()),
+            None,
+            None
+        ));
+        assert!(!personal.permits_registration("t1", 8));
     }
 
     #[test]

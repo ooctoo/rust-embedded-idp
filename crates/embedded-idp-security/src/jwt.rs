@@ -203,6 +203,7 @@ struct RsaPublicKey {
 pub struct JwtService {
     purpose: AccessTokenPurpose,
     config: ProductionJwtConfig,
+    allowed_scope: String,
     active_key: SigningBackend,
     active_key_id: String,
     verification_keys: VerificationBackend,
@@ -285,6 +286,7 @@ impl JwtService {
 
         Ok(Self {
             purpose: AccessTokenPurpose::Business,
+            allowed_scope: config.scope.clone(),
             config,
             active_key: SigningBackend::Rs256(Arc::new(active_key)),
             active_key_id: active_public.key_id,
@@ -364,6 +366,7 @@ impl JwtService {
         let jwks_etag = ml_dsa_etag(&jwks);
         Ok(Self {
             purpose: AccessTokenPurpose::Business,
+            allowed_scope: config.scope.clone(),
             config,
             active_key: SigningBackend::MlDsa44(key),
             active_key_id,
@@ -371,6 +374,14 @@ impl JwtService {
             jwks,
             jwks_etag,
         })
+    }
+
+    /// Widen the scoped issuer and verifier together. Password and other
+    /// default issuance continue to use the configured default scope.
+    pub fn with_additional_scopes(mut self, scopes: &str) -> Result<Self, JwtConfigurationError> {
+        self.allowed_scope = normalize_oauth_scope(&format!("{} {scopes}", self.allowed_scope))
+            .map_err(|_| JwtConfigurationError::InvalidScope)?;
+        Ok(self)
     }
 
     pub fn algorithm(&self) -> JwtSigningAlgorithm {
@@ -620,7 +631,7 @@ impl ScopedAccessTokenIssuer for JwtService {
         scope: &str,
         expires_at: SystemTime,
     ) -> Result<IssuedAccessToken, TokenError> {
-        if !scope_allowed(scope, &self.config.scope) {
+        if !scope_allowed(scope, &self.allowed_scope) {
             return Err(TokenError::IssuerRejected(
                 "scope exceeds issuer policy".into(),
             ));
@@ -676,7 +687,7 @@ impl AccessTokenValidator for JwtService {
         let observed = unix_secs(observed_at)?;
         if claims.iss != self.config.issuer
             || claims.aud != self.config.audience
-            || !scope_allowed(&claims.scope, &self.config.scope)
+            || !scope_allowed(&claims.scope, &self.allowed_scope)
             || claims.token_use != self.access_token_use()
             || claims.exp <= observed.saturating_sub(self.config.clock_skew_secs)
             || claims.nbf > observed.saturating_add(self.config.clock_skew_secs)
@@ -1181,5 +1192,154 @@ mod tests {
                 )
                 .is_none());
         }
+    }
+}
+
+/// RS256 OAuth client assertions use a separate claim profile and verifier from
+/// the IDP's user access and identity tokens.
+#[derive(Clone, Copy)]
+pub struct Rs256ClientAssertionVerifier;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientAssertionJwk {
+    kty: String,
+    kid: String,
+    n: String,
+    e: String,
+    alg: Option<String>,
+    #[serde(rename = "use")]
+    usage: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientAssertionHeader {
+    alg: String,
+    kid: String,
+    typ: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum AssertionAudience {
+    Single(String),
+    Multiple(Vec<String>),
+}
+#[derive(serde::Deserialize)]
+struct ClientAssertionClaims {
+    iss: String,
+    sub: String,
+    aud: AssertionAudience,
+    exp: u64,
+    iat: u64,
+    nbf: Option<u64>,
+    jti: String,
+}
+
+impl Rs256ClientAssertionVerifier {
+    fn public_key(document: &str) -> Option<RsaPublicKey> {
+        if document.len() > 4096 {
+            return None;
+        }
+        let jwk: ClientAssertionJwk = serde_json::from_str(document).ok()?;
+        if jwk.kty != "RSA"
+            || jwk.alg.as_deref().is_some_and(|s| s != "RS256")
+            || jwk.usage.as_deref().is_some_and(|s| s != "sig")
+            || jwk.kid.is_empty()
+            || jwk.kid.len() > 128
+            || jwk.kid.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let modulus = decode_canonical(&jwk.n)?;
+        let exponent = decode_canonical(&jwk.e)?;
+        validate_rsa_components(&modulus, &exponent).ok()?;
+        Some(RsaPublicKey {
+            key_id: jwk.kid,
+            modulus,
+            exponent,
+        })
+    }
+}
+
+impl embedded_idp_core::access::integration_oauth::ClientAssertionVerifier
+    for Rs256ClientAssertionVerifier
+{
+    fn validate_public_key(&self, document: &str) -> Option<String> {
+        Some(Self::public_key(document)?.key_id)
+    }
+
+    fn parse(
+        &self,
+        raw: &embedded_idp_core::SecretString,
+        issuer: &str,
+        now: u64,
+    ) -> Option<embedded_idp_core::access::integration_oauth::ClientAssertion> {
+        let token = raw.expose_secret();
+        if token.len() > 8192 {
+            return None;
+        }
+        let mut parts = token.split('.');
+        let header: ClientAssertionHeader =
+            serde_json::from_slice(&decode_canonical(parts.next()?)?).ok()?;
+        let claims: ClientAssertionClaims =
+            serde_json::from_slice(&decode_canonical(parts.next()?)?).ok()?;
+        if parts.next()?.is_empty()
+            || parts.next().is_some()
+            || header.alg != "RS256"
+            || header
+                .typ
+                .as_deref()
+                .is_some_and(|value| !value.eq_ignore_ascii_case("client-authentication+jwt"))
+            || header.kid.is_empty()
+            || header.kid.len() > 128
+            || header.kid.chars().any(char::is_control)
+            || claims.iss != claims.sub
+            || embedded_idp_core::access::Uuid::parse_str(&claims.sub)
+                .map_or(true, |id| id.to_string() != claims.sub)
+            || claims.exp <= now
+            || claims.exp <= claims.iat
+            || claims.exp.saturating_sub(claims.iat) > 120
+            || claims.iat > now.saturating_add(5)
+            || claims.nbf.is_some_and(|nbf| nbf > now)
+            || claims.jti.is_empty()
+            || claims.jti.len() > 128
+            || claims.jti.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let allowed = match claims.aud {
+            AssertionAudience::Single(value) => value == issuer,
+            AssertionAudience::Multiple(values) => values.as_slice() == [issuer],
+        };
+        allowed.then_some(
+            embedded_idp_core::access::integration_oauth::ClientAssertion {
+                client_id: claims.sub,
+                key_id: header.kid,
+                assertion_id: claims.jti,
+                expires_at: claims.exp,
+            },
+        )
+    }
+
+    fn verify(&self, raw: &embedded_idp_core::SecretString, document: &str) -> bool {
+        let Some(key) = Self::public_key(document) else {
+            return false;
+        };
+        let Some((input, encoded)) = raw.expose_secret().rsplit_once('.') else {
+            return false;
+        };
+        let Some(signature) = decode_canonical(encoded) else {
+            return false;
+        };
+        ring::signature::RsaPublicKeyComponents {
+            n: &key.modulus,
+            e: &key.exponent,
+        }
+        .verify(
+            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+            input.as_bytes(),
+            &signature,
+        )
+        .is_ok()
     }
 }

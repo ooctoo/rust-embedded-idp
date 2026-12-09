@@ -33,6 +33,9 @@ struct Db {
 }
 impl Db {
     fn new(mode: TenancyMode) -> Self {
+        Self::with_pqc(mode, false)
+    }
+    fn with_pqc(mode: TenancyMode, pqc: bool) -> Self {
         let adapter = PostgresStorageAdapter::new(PgStorageConfig {
             connection: PgConnectionConfig {
                 connection_uri: env::var("EMBEDDED_IDP_TEST_PG_CONNECTION_URI")
@@ -48,9 +51,13 @@ impl Db {
             },
         })
         .unwrap();
-        adapter
-            .initialize_access_schema(mode, &PermissionCatalog::new(vec![]).unwrap())
-            .unwrap();
+        let catalog = PermissionCatalog::new(vec![]).unwrap();
+        if pqc {
+            adapter.initialize_access_schema_with_device_pqc(mode, &catalog)
+        } else {
+            adapter.initialize_access_schema(mode, &catalog)
+        }
+        .unwrap();
         CoreAccessBootstrapService::new(mode, adapter.clone(), TestClock, UuidV7IdGenerator)
             .initialize(
                 Account {

@@ -13,6 +13,23 @@ const disabled = { tenancy_enabled: false, login_tenant_policy: "fixed", fixed_t
 const session = tenant_id => ({ tenant_id, account_id: "synthetic", session_id: "synthetic", client_id: "synthetic" });
 const route = (scope, page, tenant) => tenant === undefined ? { scope, page } : { scope, page, tenant };
 
+test("tenant governance requires the host feature and stays within the chosen management scope", () => {
+  const link = "#/tenants/tenant-a/governance";
+  assert.equal(resolveRoute(link, choose, session("tenant-a")).status, 404);
+  assert.deepEqual(resolveRoute(link, choose, session("tenant-a"), true), {route:route("tenant","governance","tenant-a")});
+  assert.equal(resolveRoute(link, choose, session("tenant-b"), true).status, 403);
+  assert.equal(resolveRoute("#/system/governance", disabled, session("0"), true).status, 404);
+});
+
+test("application credential discovery requires enabled backend management and a permitted tenant route", () => {
+  const link = "#/tenants/reports/application-credentials";
+  assert.equal(resolveRoute(link,choose,session("reports"),true,false).status,404);
+  assert.deepEqual(resolveRoute(link,choose,session("reports"),false,true).route,route("tenant","application-credentials","reports"));
+  assert.equal(resolveRoute(link,choose,session("other"),true,true).status,403);
+  assert.equal(resolveRoute(link,choose,session("0"),true,true).route.tenant,"reports");
+  assert.equal(resolveRoute("#/platform/application-credentials",choose,session("0"),true,true).status,404);
+});
+
 test("all legacy task menu entries remain addressable in their permitted scope", () => {
   const expected = {
     platform: ["home", "tenants", "administrators", "accounts", "clients", "directory", "audit"],

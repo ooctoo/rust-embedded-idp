@@ -4,6 +4,7 @@ use crate::service::{
     password::{hash_password, validate_registration_password},
 };
 use crate::{AuthConfig, ConfigValidationError, PasswordWorkBudget, SecretString};
+use sha2::Digest;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminCreateAccount {
     pub tenant_id: String,
@@ -26,6 +27,14 @@ pub struct AdminSetAccountPassword {
 pub struct AdminSetAccountDisplayName {
     pub account_id: String,
     pub display_name: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminSetAccountAuthenticationFreeze {
+    pub account_id: String,
+    pub reason: String,
+    pub expected_version: u64,
+    pub request_id: String,
+    pub credentials_secured: bool,
 }
 /// Exactly one initial administrator source; secrets never enter AccessChange/audit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +64,11 @@ pub trait TenantCreationService: Send + Sync {
 }
 
 pub trait AccountSecurityService: Send + Sync {
+    fn get_account_authentication_state(
+        &self,
+        context: AccessAdminContext,
+        account_id: String,
+    ) -> Result<AccountAuthenticationSnapshot, AccessError>;
     fn create_account(
         &self,
         context: AccessAdminContext,
@@ -78,6 +92,16 @@ pub trait AccountSecurityService: Send + Sync {
     ) -> Result<AccessAuditEvent, AccessError> {
         Err(AccessError::FeatureDisabled)
     }
+    fn freeze_account_authentication(
+        &self,
+        context: AccessAdminContext,
+        command: AdminSetAccountAuthenticationFreeze,
+    ) -> Result<AccountAuthenticationReceipt, AccessError>;
+    fn unfreeze_account_authentication(
+        &self,
+        context: AccessAdminContext,
+        command: AdminSetAccountAuthenticationFreeze,
+    ) -> Result<AccountAuthenticationReceipt, AccessError>;
 }
 pub struct CoreAccountSecurityService<S, C, I> {
     admin: CoreAccessAdminService<S, C, I>,
@@ -105,6 +129,34 @@ impl<S, C, I> CoreAccountSecurityService<S, C, I> {
 impl<S: AccessAdminStore, C: Clock + Send + Sync, I: IdGenerator + Send + Sync>
     AccountSecurityService for CoreAccountSecurityService<S, C, I>
 {
+    fn get_account_authentication_state(
+        &self,
+        context: AccessAdminContext,
+        account_id: String,
+    ) -> Result<AccountAuthenticationSnapshot, AccessError> {
+        validate_id(&account_id, 128, "account_id")?;
+        self.admin.store.admin_transaction(|tx| {
+            self.admin.authorize_management(
+                tx,
+                &context,
+                SYSTEM_TENANT_ID,
+                AccessAdminOperation::ManageAccountSecurity,
+                false,
+                Some(&account_id),
+            )?;
+            self.account(tx, &account_id)?;
+            let state = tx
+                .account_authentication_state(&account_id)
+                .map_err(authentication_freeze_store_error)?
+                .ok_or(AccessError::NotFound("account"))?;
+            Ok(AccountAuthenticationSnapshot {
+                account_id,
+                frozen: state.frozen,
+                version: state.credentials_version,
+            })
+        })
+    }
+
     fn create_account(
         &self,
         context: AccessAdminContext,
@@ -266,8 +318,155 @@ impl<S: AccessAdminStore, C: Clock + Send + Sync, I: IdGenerator + Send + Sync>
             Ok(event)
         })
     }
+
+    fn freeze_account_authentication(
+        &self,
+        context: AccessAdminContext,
+        command: AdminSetAccountAuthenticationFreeze,
+    ) -> Result<AccountAuthenticationReceipt, AccessError> {
+        self.set_authentication_frozen(context, command, true)
+    }
+
+    fn unfreeze_account_authentication(
+        &self,
+        context: AccessAdminContext,
+        command: AdminSetAccountAuthenticationFreeze,
+    ) -> Result<AccountAuthenticationReceipt, AccessError> {
+        self.set_authentication_frozen(context, command, false)
+    }
 }
 impl<S: AccessAdminStore, C: Clock, I: IdGenerator> CoreAccountSecurityService<S, C, I> {
+    fn set_authentication_frozen(
+        &self,
+        context: AccessAdminContext,
+        command: AdminSetAccountAuthenticationFreeze,
+        frozen: bool,
+    ) -> Result<AccountAuthenticationReceipt, AccessError> {
+        validate_id(&command.account_id, 128, "account_id")?;
+        if uuid::Uuid::parse_str(&command.account_id)
+            .map_or(true, |value| value.to_string() != command.account_id)
+        {
+            return Err(AccessError::InvalidInput("account_id"));
+        }
+        if uuid::Uuid::parse_str(&command.request_id)
+            .map_or(true, |value| value.to_string() != command.request_id)
+        {
+            return Err(AccessError::InvalidInput("request_id"));
+        }
+        validate_device_reason(&command.reason)?;
+        if command.expected_version == 0 {
+            return Err(AccessError::InvalidInput("expected_version"));
+        }
+        if !frozen && !command.credentials_secured {
+            return Err(AccessError::InvalidInput("credentials_secured"));
+        }
+        if context.actor.tenant_id != SYSTEM_TENANT_ID {
+            return Err(AccessError::Forbidden);
+        }
+        let operation = if frozen {
+            "account.authentication.freeze"
+        } else {
+            "account.authentication.unfreeze"
+        };
+        let mut digest = sha2::Sha256::new();
+        digest.update(b"embedded-idp-account-authentication-freeze-v1");
+        let fields = [
+            command.account_id.clone(),
+            frozen.to_string(),
+            command.expected_version.to_string(),
+            command.reason.clone(),
+            command.credentials_secured.to_string(),
+        ];
+        for field in fields {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field.as_bytes());
+        }
+        let digest: [u8; 32] = digest.finalize().into();
+        self.admin.store.admin_transaction(|tx| {
+            let now = self.authorize(tx, &context, Some(&command.account_id))?;
+            if !tx.actor_is_recently_authenticated(
+                &context.actor,
+                now,
+                RECENT_MANAGEMENT_AUTH_SECS,
+            )? {
+                return Err(AccessError::Conflict("reauthentication_required"));
+            }
+            let receipt = tx.governance_request_receipt(
+                &context.actor.subject_id,
+                operation,
+                &command.request_id,
+            )?;
+            if let Some(saved) = receipt {
+                if saved.parameter_digest != digest || saved.tenant_id != SYSTEM_TENANT_ID {
+                    return Err(AccessError::Conflict(
+                        "account.authentication.request_conflict",
+                    ));
+                }
+                return Ok(AccountAuthenticationReceipt {
+                    account_id: command.account_id.clone(),
+                    frozen,
+                    version: saved.version,
+                    audit_id: saved.audit_id,
+                });
+            }
+            let account = self.account(tx, &command.account_id)?;
+            if account.status == AccountIdentityStatus::Closed {
+                return Err(AccessError::Conflict("account_closed"));
+            }
+            let before = tx
+                .account_authentication_state(&command.account_id)?
+                .ok_or(AccessError::NotFound("account"))?;
+            if before.credentials_version != command.expected_version || before.frozen == frozen {
+                return Err(AccessError::Conflict("account.authentication_version"));
+            }
+            let version = tx
+                .set_account_authentication_frozen(
+                    &command.account_id,
+                    command.expected_version,
+                    frozen,
+                    now,
+                )
+                .map_err(authentication_freeze_store_error)?;
+            if frozen
+                && !tx.has_effective_security_admin(SYSTEM_TENANT_ID, RoleKind::SystemAdmin)?
+            {
+                return Err(AccessError::Conflict("last_platform_security_admin"));
+            }
+            let event = AccessAuditEvent {
+                id: self.admin.new_id("audit")?,
+                occurred_at: now,
+                context,
+                tenant_id: SYSTEM_TENANT_ID.into(),
+                target_business_id: None,
+                operation,
+                change: AccessChange::AccountAuthenticationFreeze {
+                    account_id: command.account_id.clone(),
+                    before_frozen: before.frozen,
+                    after_frozen: frozen,
+                    before_version: before.credentials_version,
+                    after_version: version,
+                    reason: command.reason.clone(),
+                },
+            };
+            tx.append_audit(&event)?;
+            tx.insert_governance_request_receipt(&GovernanceRequestReceipt {
+                actor_id: event.context.actor.subject_id.clone(),
+                operation: operation.into(),
+                request_id: command.request_id.clone(),
+                parameter_digest: digest,
+                tenant_id: SYSTEM_TENANT_ID.into(),
+                version,
+                audit_id: event.id.clone(),
+            })?;
+            Ok(AccountAuthenticationReceipt {
+                account_id: command.account_id.clone(),
+                frozen,
+                version,
+                audit_id: event.id,
+            })
+        })
+    }
+
     fn password(&self, password: &SecretString) -> Result<(), AccessError> {
         validate_registration_password(&self.config, password.expose_secret())
             .map_err(|_| AccessError::InvalidInput("password"))
@@ -305,6 +504,9 @@ impl<S: AccessAdminStore, C: Clock, I: IdGenerator> CoreAccountSecurityService<S
         tx: &mut impl AccessAdminTransaction,
         subject: &str,
     ) -> Result<(), AccessError> {
+        if !tx.account_owned_tenants(subject, None, 1)?.is_empty() {
+            return Err(AccessError::Conflict("tenant_owner_transfer_required"));
+        }
         let mut after: Option<String> = None;
         loop {
             // Bound memory even when one identity belongs to many tenants. Reuse
@@ -357,6 +559,18 @@ impl<S: AccessAdminStore, C: Clock, I: IdGenerator> CoreAccountSecurityService<S
         };
         tx.append_audit(&event)?;
         Ok(event)
+    }
+}
+
+fn authentication_freeze_store_error(error: crate::StoreError) -> AccessError {
+    match error {
+        crate::StoreError::Conflict("account.authentication_freeze_unavailable") => {
+            AccessError::FeatureDisabled
+        }
+        crate::StoreError::Conflict("account.authentication_version") => {
+            AccessError::Conflict("account.authentication_version")
+        }
+        other => AccessError::Store(other),
     }
 }
 
@@ -469,6 +683,7 @@ impl<S: AccessAdminStore, C: Clock + Send + Sync, I: IdGenerator + Send + Sync>
             };
             tx.insert_admin_tenant(record, now)?;
             tx.insert_admin_account(&account, &hash)?;
+            tx.insert_tenant_governance(&command.tenant_id, &subject_id, 1)?;
             tx.apply_change(
                 &AccessChange::Catalog {
                     changes: permission_definitions

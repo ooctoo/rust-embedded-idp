@@ -198,7 +198,38 @@ fn account(active: bool, admin: bool) -> RecoveryAccountSnapshot {
         active,
         has_active_membership: true,
         has_effective_security_admin: admin,
+        account_kind: "personal".into(),
+        email_verified: true,
+        personal_without_membership: false,
+        requires_verified_email: false,
     }
+}
+
+#[test]
+fn verified_personal_account_without_business_membership_can_recover_but_platform_only_cannot() {
+    let mut personal = account(true, false);
+    personal.has_active_membership = false;
+    personal.personal_without_membership = true;
+    personal.email_verified = true;
+    assert!(personal.permits_password_recovery());
+    personal.email_verified = false;
+    assert!(!personal.permits_password_recovery());
+    personal.email_verified = true;
+    personal.account_kind = "platform_only".into();
+    assert!(!personal.permits_password_recovery());
+}
+
+#[test]
+fn legacy_tenant_membership_remains_recovery_eligible_without_new_email_proof() {
+    let mut legacy = account(true, false);
+    legacy.email_verified = false;
+    legacy.personal_without_membership = false;
+    legacy.has_active_membership = true;
+    assert!(legacy.permits_password_recovery());
+    legacy.requires_verified_email = true;
+    assert!(!legacy.permits_password_recovery());
+    legacy.email_verified = true;
+    assert!(legacy.permits_password_recovery());
 }
 fn service(
     store: MockStore,

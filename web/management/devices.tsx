@@ -1,5 +1,6 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Card, Drawer, Form, Input, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Form, Input, Select, Space, Table, Typography } from "antd";
 import { ManagementClient, type DeviceFilter, type ManagedDevice, type ManagedDeviceBinding } from "./client";
 import { useCursorPage } from "./pagination";
 import { discardChanges, ReadState, SafeConfirm, useWriteFeedback, WriteFeedback } from "./workflow";
@@ -51,7 +52,7 @@ function DeviceBindings({ client, tenant, deviceId, parentBusy, onGuard }: { cli
     <ReadState loading={result.loading} error={result.error} status={result.errorStatus} retry={result.reload} saved={!!write.success} empty={!result.page?.items.length} emptyText="暂无人员绑定">
       <Table<ManagedDeviceBinding> rowKey="binding_id" dataSource={result.page?.items} pagination={false} scroll={{ x: 620 }} columns={[
         { title: "用户 ID", dataIndex: "account_id" },
-        { title: "状态", dataIndex: "status", render: (status: ManagedDeviceBinding["status"]) => <Tag>{bindingStatusLabel[status]}</Tag> },
+        { title: "状态", dataIndex: "status", render: (status: ManagedDeviceBinding["status"]) => <ManagementStatus state={status}>{bindingStatusLabel[status]}</ManagementStatus> },
         { title: "绑定时间", dataIndex: "bound_at_unix_secs", render: (value: number) => time(value) },
         { title: "版本", dataIndex: "version" },
         { title: "操作", render: (_, binding) => binding.status !== "unbound" && <Button danger disabled={parentBusy || reading || write.busy || write.blocked || !!target} onClick={event => { trigger.current = event.currentTarget; void read(binding, true); }} aria-label={`解绑用户 ${binding.account_id} 的设备绑定`}>解绑</Button> },
@@ -136,9 +137,9 @@ function DeviceTable({ client, tenant, filter }: { client: ManagementClient; ten
     <ReadState loading={result.loading} error={result.error} status={result.errorStatus} retry={result.reload} empty={!result.page?.items.length} emptyText="没有符合条件的设备">
       <Table<ManagedDevice> rowKey="device_id" dataSource={result.page?.items} pagination={false} scroll={{ x: 880 }} columns={[
         { title: "设备", render: (_, d) => <>{d.device_name}<br /><Typography.Text type="secondary">{d.device_id}</Typography.Text></> },
-        { title: "客户端", dataIndex: "client_id" }, { title: "状态", dataIndex: "status", render: (status: ManagedDevice["status"]) => <Tag>{statusLabel[status]}</Tag> },
+        { title: "客户端", dataIndex: "client_id" }, { title: "状态", dataIndex: "status", render: (status: ManagedDevice["status"]) => <ManagementStatus state={status}>{statusLabel[status]}</ManagementStatus> },
         { title: "登记时间", dataIndex: "registered_at_unix_secs", render: (value: number) => time(value) },
-        { title: "操作", render: (_, d) => <Button onClick={event => { trigger.current = event.currentTarget; setSelected(d.device_id); }} aria-label={`查看设备 ${d.device_name}`}>详情</Button> },
+        { title: "操作", render: (_, d) => <Button type="link" size="small" onClick={event => { trigger.current = event.currentTarget; setSelected(d.device_id); }} aria-label={`查看设备 ${d.device_name}`}>详情</Button> },
       ]} />
     </ReadState>{result.controls}
     {selected && <DeviceDrawer key={`${tenant}:${selected}`} client={client} tenant={tenant} deviceId={selected} close={() => { setSelected(undefined); result.reload(); requestAnimationFrame(() => trigger.current?.focus()); }} />}
@@ -148,8 +149,8 @@ function DeviceTable({ client, tenant, filter }: { client: ManagementClient; ten
 export function DeviceManagement({ client, tenant }: { client: ManagementClient; tenant: string }) {
   const [filter, setFilter] = useState<DeviceFilter>({}), [revision, setRevision] = useState(0), [error, setError] = useState("");
   const [form] = Form.useForm(); const id = useId();
-  return <Card title="设备管理" className="management-card management-workflow-page">
-    <Typography.Paragraph type="secondary">{client.getSnapshot().capabilities?.tenancy_enabled ? "设备归属当前租户。" : "管理本系统的设备。"}停用或撤销都会使其关联用户的凭证失效；撤销同时退役密钥并解除绑定，不能恢复。</Typography.Paragraph>
+  return <Card className="management-card management-workflow-page">
+    <Typography.Paragraph type="secondary">停用或撤销都会使其关联用户的凭证失效；撤销同时退役密钥并解除绑定，不能恢复。</Typography.Paragraph>
     {error && <Alert type="error" role="alert" message={error} />}
     <Form form={form} name={`device-filter-${id}`} layout="inline" className="management-filter" onFinish={(values: { account_id?: string; client_id?: string; status?: ManagedDevice["status"]; registered_after?: string; registered_before?: string }) => {
       const after = unix(values.registered_after), before = unix(values.registered_before);

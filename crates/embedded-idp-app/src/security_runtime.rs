@@ -4,8 +4,8 @@ use std::{
 };
 
 use embedded_idp_core::access::{
-    SecurityCleanupResult, SecurityMailClaim, SecurityMailCompletion, SecurityMailOutcome,
-    SecurityOutboxService,
+    PersonalEmailOutboxService, PersonalMailOutcome, PersonalMailPurpose, SecurityCleanupResult,
+    SecurityMailClaim, SecurityMailCompletion, SecurityMailOutcome, SecurityOutboxService,
 };
 use embedded_idp_email::{
     SecurityEmail, SecurityEmailDeliveryOutcome, SecurityEmailDeliveryService, SecurityEmailPurpose,
@@ -28,6 +28,8 @@ const LOOP_DRAIN: Duration = Duration::from_secs(35);
 pub(crate) struct SecurityRuntimeJob {
     pub service: Arc<dyn SecurityOutboxService>,
     pub sender: Option<Arc<ProcessSecurityEmailSender>>,
+    pub recovery_email: bool,
+    pub personal: Option<(Arc<dyn PersonalEmailOutboxService>, String)>,
 }
 
 pub(crate) struct SecurityRuntimeHandle {
@@ -91,9 +93,95 @@ pub(crate) fn spawn(job: SecurityRuntimeJob, stop: watch::Receiver<bool>) -> Sec
         .sender
         .as_ref()
         .map(|sender| Arc::clone(sender) as Arc<dyn SecurityEmailDeliveryService>);
+    let mut loops = spawn_loops(
+        job.service,
+        delivery.clone().filter(|_| job.recovery_email),
+        stop.clone(),
+        POLL_INTERVAL,
+    );
+    if let (Some((service, origin)), Some(delivery)) = (job.personal, delivery) {
+        loops.push(tokio::spawn(personal_email_loop(
+            service, origin, delivery, stop,
+        )));
+    }
     SecurityRuntimeHandle {
-        loops: spawn_loops(job.service, delivery, stop, POLL_INTERVAL),
+        loops,
         sender: job.sender,
+    }
+}
+
+async fn personal_email_loop(
+    service: Arc<dyn PersonalEmailOutboxService>,
+    origin: String,
+    delivery: Arc<dyn SecurityEmailDeliveryService>,
+    mut stop: watch::Receiver<bool>,
+) {
+    while !stopped(&stop) {
+        let reader = service.clone();
+        match tokio::task::spawn_blocking(move || reader.claim()).await {
+            Ok(Ok(Some(claim))) => {
+                let deadline = lease_deadline(
+                    claim.lease_until,
+                    claim.expires_at,
+                    SystemTime::now(),
+                    Instant::now(),
+                );
+                let outcome = if let Some(deadline) = deadline.filter(|_| !stopped(&stop)) {
+                    let (purpose, action, label) = match claim.purpose {
+                        PersonalMailPurpose::RegistrationVerification => (
+                            SecurityEmailPurpose::PersonalVerification,
+                            "verify",
+                            "验证邮箱",
+                        ),
+                        PersonalMailPurpose::EmailReverification => (
+                            SecurityEmailPurpose::PersonalVerification,
+                            "reverify",
+                            "补验个人账号邮箱",
+                        ),
+                        PersonalMailPurpose::PasswordRecovery => (
+                            SecurityEmailPurpose::PasswordRecovery,
+                            "recover",
+                            "重置个人账号密码",
+                        ),
+                        PersonalMailPurpose::TenantJoin => (
+                            SecurityEmailPurpose::PersonalVerification,
+                            "join",
+                            "确认加入租户",
+                        ),
+                    };
+                    let email = SecurityEmail {
+                        purpose,
+                        recipient: claim.recipient.expose_secret().to_owned(),
+                        text_body: if claim.purpose == PersonalMailPurpose::TenantJoin {
+                            format!("请在正在加入租户的页面输入验证码：{}。如果你没有发起此请求，可以忽略此邮件。", claim.code.expose_secret())
+                        } else {
+                            format!("请打开以下页面{label}。\n{origin}/personal/#{action}={}\n\n验证码：{}\n如果你没有发起此请求，可以忽略此邮件。",
+                            claim.challenge_id, claim.code.expose_secret())
+                        },
+                    };
+                    match delivery.send(email, deadline).await {
+                        SecurityEmailDeliveryOutcome::Accepted => PersonalMailOutcome::Accepted,
+                        SecurityEmailDeliveryOutcome::Rejected => PersonalMailOutcome::Rejected,
+                        SecurityEmailDeliveryOutcome::Unknown => PersonalMailOutcome::Unknown,
+                        SecurityEmailDeliveryOutcome::NotStarted => PersonalMailOutcome::NotStarted,
+                    }
+                } else {
+                    PersonalMailOutcome::NotStarted
+                };
+                let writer = service.clone();
+                if !matches!(
+                    tokio::task::spawn_blocking(move || writer.finish(claim, outcome)).await,
+                    Ok(Ok(true))
+                ) {
+                    eprintln!("personal email completion failed");
+                }
+            }
+            Ok(Ok(None)) => {}
+            _ => eprintln!("personal email claim failed"),
+        }
+        if !wait_interval(&mut stop, POLL_INTERVAL).await {
+            break;
+        }
     }
 }
 
@@ -218,11 +306,20 @@ fn send_deadline(
     wall_now: SystemTime,
     instant_now: Instant,
 ) -> Option<Instant> {
-    let inferred_created = claim.lease_until.checked_sub(LEASE_DURATION)?;
+    lease_deadline(claim.lease_until, claim.expires_at, wall_now, instant_now)
+}
+
+fn lease_deadline(
+    lease_until: SystemTime,
+    expires_at: SystemTime,
+    wall_now: SystemTime,
+    instant_now: Instant,
+) -> Option<Instant> {
+    let inferred_created = lease_until.checked_sub(LEASE_DURATION)?;
     if wall_now < inferred_created {
         return None;
     }
-    let latest = claim.lease_until.min(claim.expires_at);
+    let latest = lease_until.min(expires_at);
     let remaining = latest.duration_since(wall_now).ok()?;
     if remaining.is_zero() {
         return None;

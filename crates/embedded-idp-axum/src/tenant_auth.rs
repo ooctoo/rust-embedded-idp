@@ -79,6 +79,8 @@ struct TenantCursor {
     version: u8,
     subject_id: String,
     after_tenant_id: String,
+    #[serde(default)]
+    management: bool,
 }
 
 #[derive(Serialize)]
@@ -218,8 +220,14 @@ impl ListTenantsRequest {
             Some(encoded) if encoded.len() <= 1024 => match decode_cursor(&encoded) {
                 Ok(cursor) => Some(AccessCursor {
                     version: cursor.version,
-                    scope: AccessListScope::SubjectTenants {
-                        subject_id: cursor.subject_id,
+                    scope: if cursor.management {
+                        AccessListScope::ManageableSubjectTenants {
+                            subject_id: cursor.subject_id,
+                        }
+                    } else {
+                        AccessListScope::SubjectTenants {
+                            subject_id: cursor.subject_id,
+                        }
                     },
                     after: vec![cursor.after_tenant_id],
                     sort_order: None,
@@ -428,14 +436,20 @@ pub(super) fn tenant_page_response(
 ) -> Result<TenantListResponse, Response> {
     let next_cursor = match page.next_cursor {
         None => None,
-        Some(cursor) => match (cursor.scope, cursor.after.as_slice()) {
-            (AccessListScope::SubjectTenants { subject_id }, [after_tenant_id]) => {
-                Some(encode_cursor(TenantCursor {
-                    version: cursor.version,
-                    subject_id,
-                    after_tenant_id: after_tenant_id.clone(),
-                })?)
-            }
+        Some(cursor) => match (&cursor.scope, cursor.after.as_slice()) {
+            (
+                AccessListScope::SubjectTenants { subject_id }
+                | AccessListScope::ManageableSubjectTenants { subject_id },
+                [after_tenant_id],
+            ) => Some(encode_cursor(TenantCursor {
+                version: cursor.version,
+                management: matches!(
+                    cursor.scope,
+                    AccessListScope::ManageableSubjectTenants { .. }
+                ),
+                subject_id: subject_id.clone(),
+                after_tenant_id: after_tenant_id.clone(),
+            })?),
             _ => {
                 return Err(tenant_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -792,6 +806,7 @@ mod tests {
             version: 1,
             subject_id: "a1".into(),
             after_tenant_id: "t0".into(),
+            management: false,
         })
         .unwrap();
         let response = app(Fake {

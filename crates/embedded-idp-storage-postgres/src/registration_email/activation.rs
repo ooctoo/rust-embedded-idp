@@ -15,12 +15,12 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
             &ctx.get::<_, Vec<u8>>("email_cipher"),
         )?)
         .map_err(|_| RegistrationEmailError::Unavailable)?;
-        let (hash, name) = decode_registration_candidate(&self.crypto.open(
-            "candidate",
-            &self.scope,
-            &id,
-            &ctx.get::<_, Vec<u8>>("password_cipher"),
-        )?)?;
+        let candidate = self.signup_candidate(id, &ctx.get::<_, Vec<u8>>("password_cipher"))?;
+        if !self.candidate_allowed(tx, &candidate, &email)? {
+            return Ok(false);
+        }
+        let hash = &candidate.hash;
+        let name = &candidate.name;
         let s = self.adapter.schema_name();
         let account = tx
             .query_opt(
@@ -35,10 +35,13 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
         let accepted_at = ctx.get("accepted_at");
         let expected: Option<Uuid> = ctx.get("bound_account");
         if let Some(a) = account {
+            if candidate.policy.is_some() {
+                return Ok(false);
+            }
             let aid: Uuid = a.get("id");
             let snapshot = registration_account_snapshot(
                 &a.get::<_, String>("status"),
-                a.get("registration_tenant_id"),
+                a.get::<_, Option<String>>("registration_tenant_id"),
                 a.get("registration_invalidated_at"),
             );
             if expected != Some(aid)
@@ -98,6 +101,25 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
                 return Ok(false);
             }
             tx.execute(&format!("insert into {s}.access_memberships(tenant_id,account_id,status,joined_at_epoch) values($1,$2,'active',$3)"),&[&self.scope.tenant,&aid,&checked_at]).map_err(db)?;
+            if let Some((_, alias)) = candidate.policy {
+                if let Some(alias) = alias {
+                    match crate::access::onboarding::claim_alias(
+                        tx,
+                        s,
+                        &self.scope.tenant,
+                        aid,
+                        &alias,
+                    ) {
+                        Ok(()) => {}
+                        Err(embedded_idp_core::StoreError::Conflict("username_unavailable")) => {
+                            tx.batch_execute("rollback to savepoint registration_new_identity; release savepoint registration_new_identity").map_err(db)?;
+                            return Ok(false);
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                tx.execute(&format!("update {s}.accounts set email_verified_at_epoch=$2,email_verification_source='fixed_signup' where id=$1"),&[&aid,&checked_at]).map_err(db)?;
+            }
             tx.batch_execute("release savepoint registration_new_identity")
                 .map_err(db)?;
         }

@@ -636,9 +636,7 @@ fn eligible_account(
         return Err(AccessError::InvalidStoreResponse);
     }
     if context.flow.snapshot_credential_version != Some(account.credential_version)
-        || !account.active
-        || !account.has_active_membership
-        || account.has_effective_security_admin
+        || !account.permits_password_recovery()
     {
         return Ok(None);
     }

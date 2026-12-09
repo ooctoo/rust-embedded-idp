@@ -36,7 +36,11 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
       });
       await page.goto(origin + mount);
       const target = page.getByLabel("宿主目标租户");
-      await target.selectOption(tenant);
+      const selectTarget = async name => {
+        await target.press("ArrowDown");
+        await page.getByRole("option", { name, exact: true }).click();
+      };
+      await selectTarget(tenant);
       await page.getByText("请先完成当前租户的管理登录。", { exact: true }).waitFor();
       assert.equal(reads, 0);
       await page.getByLabel("管理邮箱").fill(admins[i]);
@@ -112,12 +116,12 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         const stale = page.getByRole("dialog", { name: "确认暂停成员", exact: true });
         await stale.waitFor();
         const beforeSwitch = writes;
-        await target.selectOption(other);
+        await selectTarget(other);
         await stale.waitFor({ state: "hidden" });
         await page.getByText("当前管理会话与目标租户不匹配。", { exact: true }).waitFor();
         assert.equal(writes, beforeSwitch);
         assert.equal(await statusTrigger.count(), 0);
-        await target.selectOption(tenant);
+        await selectTarget(tenant);
         await row.getByText("有效", { exact: true }).waitFor();
       }
 
@@ -148,7 +152,7 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         await sent;
         await Promise.race([delayed.promise, finished.promise.then(() => { throw new Error("fixture did not delay the member result"); })]);
         const oldReads = reads;
-        await target.selectOption(other);
+        await selectTarget(other);
         await page.getByText("当前管理会话与目标租户不匹配。", { exact: true }).waitFor();
         assert.equal(await select.count(), 0);
         assert.equal(await page.getByText(/宿主选择：/).count(), 0);
@@ -160,10 +164,11 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         assert.equal(reads, oldReads);
       } finally { release.resolve(); await page.unroute(filterURL, delay); }
 
-      await target.selectOption(tenant);
+      await selectTarget(tenant);
       await select.waitFor();
       assert.equal(await page.getByLabel("成员邮箱").inputValue(), "");
-      await page.getByRole("button", { name: "退出管理", exact: true }).click();
+      await page.getByRole("button", { name: /^账号菜单，/ }).click();
+      await page.getByRole("menuitem", { name: "退出管理" }).click();
       await page.getByText("请先完成当前租户的管理登录。", { exact: true }).waitFor();
       assert.equal(await select.count(), 0);
     } finally { await context.close(); }

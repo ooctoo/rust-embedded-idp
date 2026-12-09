@@ -1,0 +1,293 @@
+{
+  "suite": "upstream-http-integration-decisions",
+  "sha": "ec132cfd6abca50e7e281bb074ddf5c0dca2c09a",
+  "workingTreeDirty": true,
+  "schemaCapability": "integration_decisions_v1",
+  "cases": [
+    {
+      "id": "E01",
+      "status": "passed",
+      "evidence": "one decision, HTTP 403",
+      "decisions": [
+        {
+          "request_id": "01a255aa-4e27-7f62-9014-ad7ddb918719",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        403
+      ]
+    },
+    {
+      "id": "E02",
+      "status": "passed",
+      "evidence": "same user token: granted instance 200, adjacent instance 403",
+      "decisions": [
+        {
+          "request_id": "01a255aa-5700-7e10-9660-b6b2c3789019",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-5d00-7ef2-b17c-f327b24175cd",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        200,
+        403
+      ]
+    },
+    {
+      "id": "E03",
+      "status": "passed",
+      "evidence": "one batch, two decisions, one visible report",
+      "decisions": [
+        {
+          "request_id": "01a255aa-6201-71c2-b2a8-f20daadbdca2",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        200
+      ]
+    },
+    {
+      "id": "E04",
+      "status": "passed",
+      "evidence": "last allowed read fails closed during disconnect and succeeds after reconnection",
+      "decisions": [
+        {
+          "request_id": "01a255aa-6743-72d1-91b9-5e2fff5658f7",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-6b8a-7462-8a09-161b7b3e8bb6",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        200,
+        503,
+        200
+      ]
+    },
+    {
+      "id": "E05",
+      "status": "passed",
+      "evidence": {
+        "status": 403,
+        "commit_ack_ns": 232451053318708,
+        "first_read_start_ns": 232451053322208,
+        "reads": 1
+      },
+      "decisions": [
+        {
+          "request_id": "01a255aa-7264-73a1-8076-a0478be72d53",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        403
+      ]
+    },
+    {
+      "id": "E06",
+      "status": "passed",
+      "evidence": "wrong tenant, business or profile rejected; same-ID tenant A content verified",
+      "decisions": [
+        {
+          "request_id": "01a255aa-8248-7131-939f-9418aff04c58",
+          "idp_status": 403
+        },
+        {
+          "request_id": "01a255aa-8600-72f3-a7ed-f269c57bfd8e",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        403,
+        200
+      ]
+    },
+    {
+      "id": "E07",
+      "status": "passed",
+      "evidence": "ID token, management, wrong client/audience, expired token and revoked session rejected; invalid service maps to 503",
+      "decisions": [
+        {
+          "request_id": "01a255aa-9efb-7d21-a0e2-121b2f810c1f",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-a4a2-7912-b557-665de8a5a921",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-aa66-7ce2-8a92-3a65763cb2f2",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-b01a-72d2-bb39-d87e36956359",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-b6f6-7b82-bf39-3c9f9ddf4c7b",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-bb31-78a0-a265-bf991a9bf9c4",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-c330-73c3-b87e-2bcbf726a8de",
+          "idp_status": 401
+        }
+      ],
+      "report_statuses": [
+        401,
+        401,
+        401,
+        401,
+        401,
+        401,
+        503
+      ]
+    },
+    {
+      "id": "E08",
+      "status": "passed",
+      "evidence": "both credentials during overlap, early retirement, natural cutoff and replacement success",
+      "decisions": [
+        {
+          "request_id": "01a255aa-c888-7c81-96dd-0e2178b154d3",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-cc6d-7a01-8867-ad331a7eec79",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-d3da-7a40-9b85-0ca614226f82",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-d42a-7a73-8287-1353787c143b",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-daff-7fc1-aa30-6f57b8095f5c",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-dbe1-7122-a8a4-68f00d65fe73",
+          "idp_status": 200
+        }
+      ],
+      "report_statuses": [
+        200,
+        200,
+        503,
+        200,
+        503,
+        200
+      ]
+    },
+    {
+      "id": "E09",
+      "status": "passed",
+      "evidence": "disabled both active and overlapping credentials; rejection survives host restart",
+      "decisions": [
+        {
+          "request_id": "01a255aa-e104-7fa1-aaac-ced01203308d",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-e441-7a53-8db2-71f0d597251d",
+          "idp_status": 200
+        },
+        {
+          "request_id": "01a255aa-e748-78b1-a398-c19fd0591960",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-e797-76e1-a686-d641318c8d83",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-ea3e-7102-bcc0-91aee8e2fcca",
+          "idp_status": 401
+        },
+        {
+          "request_id": "01a255aa-ea7e-7ad0-b508-ed241d1bb65f",
+          "idp_status": 401
+        }
+      ],
+      "report_statuses": [
+        200,
+        200,
+        503,
+        503,
+        503,
+        503
+      ]
+    },
+    {
+      "id": "E10",
+      "status": "passed",
+      "evidence": "read-only scope, single-use issuance, replay metadata, revocation and reissue",
+      "decisions": [],
+      "report_statuses": []
+    },
+    {
+      "id": "E11",
+      "status": "passed",
+      "evidence": {
+        "product": "standalone Node standard library",
+        "networkMode": "none",
+        "databaseReachable": false
+      },
+      "decisions": [],
+      "report_statuses": []
+    }
+  ],
+  "status": "passed",
+  "cleanup": "passed",
+  "images": {
+    "node:22-bookworm-slim": "sha256:7323ec8ada5c53c30d18c1d92134274097efa099b4ecb810d65a613a32da973e"
+  },
+  "binarySha256": "231f5d17bce61e82eb82e2cdd3be8ba5360cec8aab6e046c7ba9ef1bcfdb1644",
+  "productFilesSha256": {
+    "client.mjs": "d0fe84f62aa354330532591604ce9b88d2f06df6a12404dc1a90dd1f07de887c",
+    "server.mjs": "cf7fed09472c79c95219a0d92031b2eb380cf1fc086febdfbbae99739e98c50a",
+    "reports.json": "d7f3bf595551bd4b24219f3ef1edc262e845951f7a9beb993ad37a0e81db85f2"
+  },
+  "postgresVersion": "18.6 (Debian 18.6-1.pgdg13+2)",
+  "postgresImageId": "sha256:7120549c811039cc3c3726a12dc8e6eaba243076a7b1c2dbbbf46c05b67b8c79",
+  "schemaRehearsal": {
+    "source": "tenant_v7",
+    "candidate": "tenant_v8",
+    "preflightReadOnly": true,
+    "sourceBackupRestored": true,
+    "previousHost": {
+      "binarySha256": "95edb22afd000df7ba192c4b26c12836706cf17f1fad06ccbcf39fdb1392c5ec",
+      "readyOnSource": true,
+      "refusedCandidate": true,
+      "managementLoginOnRestoredSource": true
+    }
+  },
+  "wiring": {
+    "missing_schema": "startup refused; CLI guidance present; logical dump unchanged",
+    "absent": {
+      "management_status": 404,
+      "decisions_status": 404
+    },
+    "management_only": {
+      "management_status": 200,
+      "decisions_status": 404
+    },
+    "decisions_only": {
+      "management_status": 404,
+      "decisions_status": 401
+    }
+  }
+}

@@ -123,7 +123,7 @@ try {
   await setHash(page, "#/tenants/tenant-b/members"); await waitHeading(page, "成员管理"); await settle(page);
   releaseRead(); await readDelivered; await page.unroute(latePattern); await settle(page);
   assert.equal(await page.getByText("Late tenant A response", { exact: true }).count(), 0);
-  assert.ok((await page.locator(".management-target").innerText()).includes("tenant-b"));
+  assert.ok((await page.locator(".management-sidebar .management-context-name").innerText()).includes("tenant-b"));
   pass("a delayed old-tenant response cannot populate the new target");
   await setHash(page, "#/platform/unknown"); await waitHeading(page, "页面不存在");
   const beforeMissing = calls.length;
@@ -138,12 +138,12 @@ try {
   for (const id of [".", ".."]) {
     const start = calls.length;
     await setHash(page, `#/tenants/${id}/members`); await waitHeading(page, "成员管理"); await settle(page);
-    assert.ok((await page.locator(".management-target").innerText()).includes(`UI B ${id}`));
+    assert.ok((await page.locator(".management-sidebar .management-context-name").innerText()).includes(`UI B ${id}`));
     const targetCalls = calls.slice(start).filter(c => c.path.endsWith("/admin/tenants"));
     assert.ok(targetCalls.some(c => new URLSearchParams(c.query).get("tenant_id") === id));
     assert.ok(!calls.slice(start).some(c => c.path.endsWith("/admin/tenants/")));
     await page.reload(); await waitHeading(page, "成员管理"); await settle(page);
-    assert.ok((await page.locator(".management-target").innerText()).includes(`UI B ${id}`));
+    assert.ok((await page.locator(".management-sidebar .management-context-name").innerText()).includes(`UI B ${id}`));
   }
   pass("dot tenant IDs are managed and restored without normalized detail paths");
   await setHash(page, "#/tenants/tenant-b/roles"); await waitHeading(page, "角色与权限"); await settle(page);
@@ -301,11 +301,12 @@ try {
   await choose.page.getByRole("button", { name: "进入 UI B tenant-a", exact: true }).click();
   await waitHeading(choose.page, "工作台"); await settle(choose.page);
   const source = await actualSession(choose);
-  await choose.page.getByRole("button", { name: "切换登录租户", exact: true }).click();
-  await choose.page.getByRole("button", { name: "取消切换，返回当前会话", exact: true }).click();
-  await waitHeading(choose.page, "工作台"); assert.deepEqual(await actualSession(choose), source);
-  await choose.page.getByRole("button", { name: "切换登录租户", exact: true }).click();
-  await choose.page.getByRole("button", { name: "进入 UI B tenant-b", exact: true }).click();
+  const switchTenant = choose.page.locator(".management-tenant-switch:not(.ant-select-disabled)").getByRole("combobox", { name: "切换登录租户" });
+  await switchTenant.press("ArrowDown");
+  await switchTenant.press("Escape");
+  assert.deepEqual(await actualSession(choose), source);
+  await switchTenant.press("ArrowDown");
+  await choose.page.getByRole("option", { name: "UI B tenant-b", exact: true }).click();
   await waitHeading(choose.page, "工作台"); await settle(choose.page);
   assert.ok(choose.page.url().endsWith("#/tenants/tenant-b/home"));
   const chosen = await actualSession(choose);
@@ -313,8 +314,8 @@ try {
   assert.equal(chosen.account_id, source.account_id); assert.equal(chosen.client_id, source.client_id);
   pass("Choose cancellation preserves its source session and completion opens the new login scope");
   for (const id of [".", ".."]) {
-    await choose.page.getByRole("button", { name: "切换登录租户", exact: true }).click();
-    await choose.page.getByRole("button", { name: `进入 UI B ${id}`, exact: true }).click();
+    await switchTenant.press("ArrowDown");
+    await choose.page.getByRole("option", { name: `UI B ${id}`, exact: true }).click();
     await waitHeading(choose.page, "工作台"); await settle(choose.page);
     assert.equal((await actualSession(choose)).tenant_id, id);
     await choose.page.reload(); await waitHeading(choose.page, "工作台"); await settle(choose.page);
@@ -363,7 +364,8 @@ try {
   await other.locator(".management-shell-header").waitFor();
   // Restore preserves the existing session. A subsequent explicit logout changes
   // the shared Cookie and is the event that must invalidate the original tab.
-  await other.getByRole("button", { name: "退出登录", exact: true }).click();
+  await other.getByRole('button', { name: /^账号菜单，/ }).click();
+  await other.getByRole('menuitem', { name: '退出登录', exact: true }).click();
   await page.getByText("其他页面已更改此会话，请重新加载后继续。", { exact: true }).waitFor();
   assert.equal(await page.locator(".management-shell").count(), 0);
   await page.getByRole("button", { name: "重新加载", exact: true }).click();

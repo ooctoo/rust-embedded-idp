@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { DeviceOperationReceipt, DevicePage, EmbeddedDeviceClient, DeviceKeyMetadata, SubjectDevice, UnbindIntent } from "./device-client";
 import styles from "./device-self-service.module.css";
+import status from "./device-status.module.css";
 
 type Language = "zh-CN" | "en-US";
 const copy = {
@@ -273,8 +274,8 @@ export function DeviceSelfService({ client, language = "zh-CN", className, style
     <ul className={styles.deviceList}>
       {currentList?.items.map(device => <li key={`${device.device_id}/${device.binding_id}`}>
         <div className={styles.deviceInfo}><strong>{device.device_name}</strong><span>{device.device_id}</span><span className={styles.badges}>
-          <span className={styles.badge}>{text.deviceState}: {label(device.status, text.status)}</span>
-          <span className={styles.badge}>{text.bindingState}: {label(device.binding_status, text.binding)}</span>
+          <span className={status.label} data-state={device.status}>{text.deviceState}: {label(device.status, text.status)}</span>
+          <span className={status.label} data-state={device.binding_status}>{text.bindingState}: {label(device.binding_status, text.binding)}</span>
         </span></div>
         <div className={styles.actions}>
           <button type="button" className={styles.secondary} disabled={busy || receiptLoading} onClick={() => void showDetails(device.device_id)}>{currentDevice?.device_id === device.device_id ? text.close : text.detail}</button>

@@ -88,6 +88,7 @@ fn rust_and_node_share_tenant_bound_ed25519_vectors() {
                         tenant_code_proof_context(
                             text("login_entry"),
                             &TenantCodeExchange {
+                                browser_origin: None,
                                 grant_type: text("grant_type").into(),
                                 client_id: text("client_id").into(),
                                 code: SecretString::new(text("code")),

@@ -133,7 +133,7 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
         let snapshot = account.as_ref().map(|a| {
             registration_account_snapshot(
                 &a.get::<_, String>("status"),
-                a.get("registration_tenant_id"),
+                a.get::<_, Option<String>>("registration_tenant_id"),
                 a.get("registration_invalidated_at"),
             )
         });
@@ -152,14 +152,27 @@ impl<C: RegistrationEmailCrypto> PostgresRegistrationEmailStore<C> {
                 &[&email],
             )
             .map_err(db)?;
-        if !registration_email_can_prepare(
-            &self.scope.tenant,
-            ctx.get("accepted_at"),
-            snapshot.as_ref(),
-            membership,
-            account.as_ref().and_then(|a| a.get("member_deleted_at")),
-            deleted.as_ref().map(|row| row.get(0)),
-        ) {
+        let policy_allows = if self.fixed_mode(&mut tx)? {
+            if account.is_some() || ctx.get::<_, Option<Uuid>>("completed_operation").is_some() {
+                false
+            } else {
+                let candidate =
+                    self.signup_candidate(context, &ctx.get::<_, Vec<u8>>("password_cipher"))?;
+                self.candidate_allowed(&mut tx, &candidate, &email)?
+            }
+        } else {
+            true
+        };
+        if !policy_allows
+            || !registration_email_can_prepare(
+                &self.scope.tenant,
+                ctx.get("accepted_at"),
+                snapshot.as_ref(),
+                membership,
+                account.as_ref().and_then(|a| a.get("member_deleted_at")),
+                deleted.as_ref().map(|row| row.get(0)),
+            )
+        {
             tx.execute(
                 &format!(
                     "update {} set status='suppressed' where context_id=$1 and seq=$2",

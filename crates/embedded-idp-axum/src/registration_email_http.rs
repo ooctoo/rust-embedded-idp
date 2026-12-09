@@ -130,6 +130,7 @@ struct RegisterRequest {
     password: SecretString,
     #[serde(default, deserialize_with = "deserialize_optional_secret")]
     display_name: Option<SecretString>,
+    username: Option<String>,
     client_operation_id: String,
 }
 

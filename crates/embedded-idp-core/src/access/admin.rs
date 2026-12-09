@@ -4,6 +4,10 @@ mod account_security;
 pub use account_security::*;
 mod accounts;
 pub use accounts::*;
+mod registration_policy;
+pub use registration_policy::*;
+mod login_profiles;
+pub use login_profiles::*;
 mod clients;
 pub use clients::*;
 mod sessions;
@@ -20,7 +24,10 @@ mod diagnostic;
 pub use diagnostic::*;
 mod audit;
 pub use audit::*;
+mod hosted_theme;
+pub use hosted_theme::*;
 
+use sha2::Digest;
 use std::{collections::BTreeSet, time::SystemTime};
 
 use super::{
@@ -34,6 +41,7 @@ use crate::{Clock, DeviceStatus, IdGenerator, SessionStatus, StoreError};
 
 pub const MAX_ROLE_PERMISSIONS: usize = 200;
 pub const MAX_PERMISSION_CHANGES: usize = 200;
+pub const RECENT_MANAGEMENT_AUTH_SECS: u64 = 300;
 
 fn validate_device_reason(reason: &str) -> Result<(), AccessError> {
     if reason.trim().is_empty() || reason.len() > 512 || reason.chars().any(char::is_control) {
@@ -157,6 +165,91 @@ pub enum AccessAdminMutation {
         subject_id: String,
         appointed: bool,
     },
+    SetTenantGovernanceAdmin {
+        subject_id: String,
+        appointed: bool,
+        expected_version: u64,
+        request_id: String,
+    },
+    /// Claim the first owner of a migration-marked legacy tenant.
+    ClaimTenantOwner {
+        subject_id: String,
+        expected_version: u64,
+        request_id: String,
+    },
+    TransferTenantOwner {
+        subject_id: String,
+        expected_version: u64,
+        request_id: String,
+    },
+    ArchiveTenant {
+        expected_version: u64,
+        request_id: String,
+        reason: String,
+    },
+    RecoverTenantOwner {
+        subject_id: String,
+        expected_version: u64,
+        request_id: String,
+        prepare_membership: bool,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantGovernanceState {
+    LegacyUnclaimed,
+    Owned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantGovernanceRecord {
+    pub tenant_id: String,
+    pub state: TenantGovernanceState,
+    pub owner_subject_id: Option<String>,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GovernanceRequestReceipt {
+    pub actor_id: String,
+    pub operation: String,
+    pub request_id: String,
+    pub parameter_digest: [u8; 32],
+    pub tenant_id: String,
+    pub version: u64,
+    pub audit_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountAuthenticationState {
+    pub frozen: bool,
+    pub credentials_version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountAuthenticationReceipt {
+    pub account_id: String,
+    pub frozen: bool,
+    pub version: u64,
+    pub audit_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountAuthenticationSnapshot {
+    pub account_id: String,
+    pub frozen: bool,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantGovernanceChange {
+    pub before: Option<TenantGovernanceRecord>,
+    pub after: TenantGovernanceRecord,
+    pub tenant: Option<(AccessTenantRecord, AccessTenantRecord)>,
+    pub memberships: Vec<(Option<TenantMembership>, TenantMembership)>,
+    pub bindings: Vec<(Option<RoleBinding>, Option<RoleBinding>)>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +292,14 @@ pub enum AccessChange {
         before: AccessAccountRecord,
         after: AccessAccountRecord,
         password_changed: bool,
+    },
+    AccountAuthenticationFreeze {
+        account_id: String,
+        before_frozen: bool,
+        after_frozen: bool,
+        before_version: u64,
+        after_version: u64,
+        reason: String,
     },
     AccountDisplayName {
         before: Option<String>,
@@ -255,6 +356,16 @@ pub enum AccessChange {
     Membership {
         before: Option<TenantMembership>,
         after: TenantMembership,
+    },
+    TenantGovernance(TenantGovernanceChange),
+    GovernanceReceipt {
+        tenant_id: String,
+        version: u64,
+        audit_id: String,
+    },
+    TenantBranding {
+        before_version: u64,
+        after_version: u64,
     },
 }
 
@@ -332,6 +443,12 @@ pub trait AccessAdminTransaction {
         record: &AccessTenantRecord,
         now: SystemTime,
     ) -> Result<(), StoreError>;
+    fn insert_tenant_governance(
+        &mut self,
+        tenant_id: &str,
+        owner_subject_id: &str,
+        version: u64,
+    ) -> Result<(), StoreError>;
     fn insert_admin_account(
         &mut self,
         account: &AccessAccountRecord,
@@ -345,8 +462,25 @@ pub trait AccessAdminTransaction {
         password_hash: Option<&crate::SecretString>,
         now: SystemTime,
     ) -> Result<(), StoreError>;
+    fn account_authentication_state(
+        &mut self,
+        account_id: &str,
+    ) -> Result<Option<AccountAuthenticationState>, StoreError>;
+    fn set_account_authentication_frozen(
+        &mut self,
+        account_id: &str,
+        expected_version: u64,
+        frozen: bool,
+        now: SystemTime,
+    ) -> Result<u64, StoreError>;
     /// Active protected-admin memberships in active domains, sorted and bounded.
     fn account_admin_tenants(
+        &mut self,
+        subject: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<String>, StoreError>;
+    fn account_owned_tenants(
         &mut self,
         subject: &str,
         after: Option<&str>,
@@ -444,6 +578,12 @@ pub trait AccessAdminTransaction {
     /// unexpired, unrevoked MANAGEMENT-purpose actor session after locks, at the supplied server time.
     fn actor_is_active(&mut self, actor: &AccessActor, now: SystemTime)
         -> Result<bool, StoreError>;
+    fn actor_is_recently_authenticated(
+        &mut self,
+        actor: &AccessActor,
+        now: SystemTime,
+        max_age_secs: u64,
+    ) -> Result<bool, StoreError>;
     /// Current grant predicate (RoleBinding::grants), never a preflight/cache result.
     fn check_permission(&mut self, query: &AccessQuery) -> Result<bool, StoreError>;
     fn tenant(&mut self, tenant_id: &str) -> Result<Option<Tenant>, StoreError>;
@@ -464,11 +604,37 @@ pub trait AccessAdminTransaction {
         resource_type: &str,
     ) -> Result<Option<PermissionCategory>, StoreError>;
     fn account_is_active(&mut self, subject_id: &str) -> Result<bool, StoreError>;
+    /// Locked recovery eligibility: candidate is an active, unfrozen personal account,
+    /// and whether this tenant already has any eligible active member.
+    fn tenant_owner_recovery_eligibility(
+        &mut self,
+        tenant_id: &str,
+        subject_id: &str,
+    ) -> Result<(bool, bool), StoreError>;
     fn membership(
         &mut self,
         tenant_id: &str,
         subject_id: &str,
     ) -> Result<Option<TenantMembership>, StoreError>;
+    fn tenant_governance(
+        &mut self,
+        tenant_id: &str,
+    ) -> Result<Option<TenantGovernanceRecord>, StoreError>;
+    fn governance_request_receipt(
+        &mut self,
+        actor_id: &str,
+        operation: &str,
+        request_id: &str,
+    ) -> Result<Option<GovernanceRequestReceipt>, StoreError>;
+    fn insert_governance_request_receipt(
+        &mut self,
+        receipt: &GovernanceRequestReceipt,
+    ) -> Result<(), StoreError>;
+    fn set_tenant_governance(
+        &mut self,
+        before: &TenantGovernanceRecord,
+        after: &TenantGovernanceRecord,
+    ) -> Result<(), StoreError>;
     /// Complete versioned configuration, with unique permission keys ordered by
     /// (resource_type, action), bounded by MAX_ROLE_PERMISSIONS.
     fn role(
@@ -608,6 +774,26 @@ pub trait AccessAdminService: Send + Sync {
     ) -> Result<AccessAuditEvent, AccessError>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantGovernanceSummary {
+    pub governance: TenantGovernanceRecord,
+    pub is_owner: bool,
+    pub is_tenant_admin: bool,
+    pub can_claim: bool,
+    pub can_manage_admins: bool,
+    pub can_transfer: bool,
+    pub can_archive: bool,
+    pub can_recover: bool,
+}
+
+pub trait TenantGovernanceService: Send + Sync {
+    fn tenant_governance_summary(
+        &self,
+        context: AccessAdminContext,
+        tenant_id: String,
+    ) -> Result<TenantGovernanceSummary, AccessError>;
+}
+
 pub struct CoreAccessAdminService<S, C, I> {
     mode: TenancyMode,
     catalog: PermissionCatalog,
@@ -629,6 +815,101 @@ impl<S, C, I> CoreAccessAdminService<S, C, I> {
 }
 
 impl AccessAdminMutation {
+    fn governance_request(&self, tenant: &str) -> Option<GovernanceRequestReceipt> {
+        let (request_id, operation, fields): (&str, &str, Vec<String>) = match self {
+            Self::ClaimTenantOwner {
+                subject_id,
+                request_id,
+                expected_version,
+            } => (
+                request_id,
+                self.operation(),
+                vec![
+                    tenant.into(),
+                    subject_id.clone(),
+                    expected_version.to_string(),
+                ],
+            ),
+            Self::TransferTenantOwner {
+                subject_id,
+                request_id,
+                expected_version,
+            } => (
+                request_id,
+                self.operation(),
+                vec![
+                    tenant.into(),
+                    subject_id.clone(),
+                    expected_version.to_string(),
+                ],
+            ),
+            Self::SetTenantGovernanceAdmin {
+                subject_id,
+                request_id,
+                expected_version,
+                appointed,
+            } => (
+                request_id,
+                self.operation(),
+                vec![
+                    tenant.into(),
+                    subject_id.clone(),
+                    expected_version.to_string(),
+                    if *appointed {
+                        "true".into()
+                    } else {
+                        "false".into()
+                    },
+                ],
+            ),
+            Self::ArchiveTenant {
+                expected_version,
+                request_id,
+                reason,
+            } => (
+                request_id,
+                self.operation(),
+                vec![tenant.into(), expected_version.to_string(), reason.clone()],
+            ),
+            Self::RecoverTenantOwner {
+                subject_id,
+                expected_version,
+                request_id,
+                prepare_membership,
+                reason,
+            } => (
+                request_id,
+                self.operation(),
+                vec![
+                    tenant.into(),
+                    subject_id.clone(),
+                    expected_version.to_string(),
+                    if *prepare_membership {
+                        "true".into()
+                    } else {
+                        "false".into()
+                    },
+                    reason.clone(),
+                ],
+            ),
+            _ => return None,
+        };
+        let mut digest = sha2::Sha256::new();
+        digest.update(b"embedded-idp-tenant-governance-v1");
+        for field in fields {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field.as_bytes());
+        }
+        Some(GovernanceRequestReceipt {
+            actor_id: String::new(),
+            operation: operation.into(),
+            request_id: request_id.into(),
+            parameter_digest: digest.finalize().into(),
+            tenant_id: tenant.into(),
+            version: 0,
+            audit_id: String::new(),
+        })
+    }
     fn device_operation(&self, tenant: &str) -> Option<(&str, [u8; 32])> {
         match self {
             Self::SetDeviceStatus {
@@ -673,7 +954,12 @@ impl AccessAdminMutation {
     }
     fn business_id(&self) -> Option<String> {
         match self {
-            Self::SetSecurityAdmin { .. } => Some(super::IDP_BUSINESS_ID.into()),
+            Self::SetSecurityAdmin { .. }
+            | Self::SetTenantGovernanceAdmin { .. }
+            | Self::ClaimTenantOwner { .. }
+            | Self::TransferTenantOwner { .. }
+            | Self::ArchiveTenant { .. }
+            | Self::RecoverTenantOwner { .. } => Some(super::IDP_BUSINESS_ID.into()),
             Self::CreateRole { business_id, .. }
             | Self::CreateBusinessAdminRole { business_id, .. }
             | Self::UpdateRole { business_id, .. }
@@ -727,6 +1013,11 @@ impl AccessAdminMutation {
             Self::BindMember { .. } => "member.bind",
             Self::SetMemberStatus { .. } => "member.status",
             Self::SetSecurityAdmin { .. } => "security_admin.set",
+            Self::SetTenantGovernanceAdmin { .. } => "tenant.admin.set",
+            Self::ClaimTenantOwner { .. } => "tenant.owner.claim",
+            Self::TransferTenantOwner { .. } => "tenant.owner.transfer",
+            Self::ArchiveTenant { .. } => "tenant.archive",
+            Self::RecoverTenantOwner { .. } => "tenant.owner.recover",
         }
     }
 
@@ -745,6 +1036,10 @@ impl AccessAdminMutation {
             | Self::BindMember { subject_id }
             | Self::SetMemberStatus { subject_id, .. }
             | Self::SetSecurityAdmin { subject_id, .. } => Some(subject_id),
+            Self::ClaimTenantOwner { subject_id, .. }
+            | Self::TransferTenantOwner { subject_id, .. }
+            | Self::RecoverTenantOwner { subject_id, .. } => Some(subject_id),
+            Self::SetTenantGovernanceAdmin { subject_id, .. } => Some(subject_id),
             _ => None,
         }
     }
@@ -943,6 +1238,45 @@ impl AccessAdminMutation {
             } if *expected_version == 0 => {
                 return Err(AccessError::InvalidInput("expected_version"))
             }
+            Self::ClaimTenantOwner {
+                expected_version,
+                request_id,
+                ..
+            }
+            | Self::TransferTenantOwner {
+                expected_version,
+                request_id,
+                ..
+            }
+            | Self::SetTenantGovernanceAdmin {
+                expected_version,
+                request_id,
+                ..
+            }
+            | Self::ArchiveTenant {
+                expected_version,
+                request_id,
+                ..
+            }
+            | Self::RecoverTenantOwner {
+                expected_version,
+                request_id,
+                ..
+            } => {
+                if *expected_version == 0 || i64::try_from(*expected_version).is_err() {
+                    return Err(AccessError::InvalidInput("expected_version"));
+                }
+                let id = uuid::Uuid::parse_str(request_id)
+                    .map_err(|_| AccessError::InvalidInput("request_id"))?;
+                if id.to_string() != *request_id {
+                    return Err(AccessError::InvalidInput("request_id"));
+                }
+                if let Self::ArchiveTenant { reason, .. }
+                | Self::RecoverTenantOwner { reason, .. } = self
+                {
+                    validate_device_reason(reason)?;
+                }
+            }
             _ => (),
         }
         Ok(())
@@ -989,6 +1323,29 @@ fn security_kind(tenant: &str) -> RoleKind {
     } else {
         RoleKind::TenantSecurityAdmin
     }
+}
+
+fn validate_tenant_governance(
+    record: &TenantGovernanceRecord,
+    expected_tenant: &str,
+) -> Result<(), AccessError> {
+    let state_owner_mismatch = match (record.state, record.owner_subject_id.is_some()) {
+        (TenantGovernanceState::LegacyUnclaimed, false) | (TenantGovernanceState::Owned, true) => {
+            false
+        }
+        _ => true,
+    };
+    if record.tenant_id != expected_tenant
+        || expected_tenant == SYSTEM_TENANT_ID
+        || record.version == 0
+        || state_owner_mismatch
+    {
+        return Err(AccessError::InvalidStoreResponse);
+    }
+    if let Some(owner) = &record.owner_subject_id {
+        validate_id(owner, 128, "owner_subject_id")?;
+    }
+    Ok(())
 }
 
 impl<S, C, I> CoreAccessAdminService<S, C, I>
@@ -1046,6 +1403,136 @@ where
             return Err(AccessError::Forbidden);
         }
         Ok(member)
+    }
+
+    fn current_tenant_governance(
+        &self,
+        tx: &mut impl AccessAdminTransaction,
+        tenant: &str,
+    ) -> Result<TenantGovernanceRecord, AccessError> {
+        self.existing_tenant_governance(tx, tenant)?
+            .ok_or(AccessError::NotFound("tenant_governance"))
+    }
+
+    fn existing_tenant_governance(
+        &self,
+        tx: &mut impl AccessAdminTransaction,
+        tenant: &str,
+    ) -> Result<Option<TenantGovernanceRecord>, AccessError> {
+        let record = tx.tenant_governance(tenant)?;
+        if let Some(record) = &record {
+            validate_tenant_governance(record, tenant)?;
+        }
+        Ok(record)
+    }
+
+    fn require_current_owner(
+        &self,
+        tx: &mut impl AccessAdminTransaction,
+        actor: &AccessActor,
+        tenant: &str,
+        governance: &TenantGovernanceRecord,
+    ) -> Result<(), AccessError> {
+        if actor.tenant_id == SYSTEM_TENANT_ID {
+            return Ok(());
+        }
+        if actor.tenant_id != tenant
+            || governance.state != TenantGovernanceState::Owned
+            || governance.owner_subject_id.as_deref() != Some(&actor.subject_id)
+        {
+            return Err(AccessError::Forbidden);
+        }
+        self.active_member(tx, tenant, &actor.subject_id)?;
+        if self
+            .tenant_admin_binding(tx, tenant, &actor.subject_id)?
+            .is_none()
+        {
+            return Err(AccessError::Forbidden);
+        }
+        Ok(())
+    }
+
+    fn next_governance(
+        &self,
+        before: TenantGovernanceRecord,
+        owner: &str,
+        expected_version: u64,
+    ) -> Result<(TenantGovernanceRecord, TenantGovernanceRecord), AccessError> {
+        let mut after = before.clone();
+        after.state = TenantGovernanceState::Owned;
+        after.owner_subject_id = Some(owner.into());
+        after.version = next_version(before.version, expected_version)?;
+        Ok((before, after))
+    }
+
+    fn tenant_admin_binding(
+        &self,
+        tx: &mut impl AccessAdminTransaction,
+        tenant: &str,
+        subject: &str,
+    ) -> Result<Option<RoleBinding>, AccessError> {
+        let role = tx
+            .security_role(tenant, RoleKind::TenantSecurityAdmin)?
+            .ok_or(AccessError::NotFound("security_role"))?;
+        if role.role.tenant_id != tenant
+            || role.role.kind != RoleKind::TenantSecurityAdmin
+            || role.role.business_id != super::IDP_BUSINESS_ID
+        {
+            return Err(AccessError::InvalidStoreResponse);
+        }
+        let binding = tx.security_binding(tenant, subject, &role.role.id)?;
+        if binding.as_ref().is_some_and(|b| {
+            b.tenant_id != tenant
+                || b.subject_id != subject
+                || b.role_id != role.role.id
+                || b.business_id != super::IDP_BUSINESS_ID
+                || b.scope
+                    != RoleBindingScope::Resource {
+                        resource_type: "idp.tenant".into(),
+                        scope: ResourceScope::Type,
+                    }
+        }) {
+            return Err(AccessError::InvalidStoreResponse);
+        }
+        Ok(binding)
+    }
+
+    fn tenant_admin_binding_change(
+        &self,
+        tx: &mut impl AccessAdminTransaction,
+        tenant: &str,
+        subject: &str,
+        appointed: bool,
+        now: SystemTime,
+    ) -> Result<(Option<RoleBinding>, Option<RoleBinding>), AccessError> {
+        let role = tx
+            .security_role(tenant, RoleKind::TenantSecurityAdmin)?
+            .ok_or(AccessError::NotFound("security_role"))?;
+        if role.role.tenant_id != tenant
+            || role.role.kind != RoleKind::TenantSecurityAdmin
+            || role.role.status != RoleStatus::Active
+            || role.role.business_id != super::IDP_BUSINESS_ID
+        {
+            return Err(AccessError::InvalidStoreResponse);
+        }
+        let before = self.tenant_admin_binding(tx, tenant, subject)?;
+        let after = if appointed {
+            Some(before.clone().unwrap_or(RoleBinding {
+                id: self.new_id("binding")?,
+                tenant_id: tenant.into(),
+                business_id: super::IDP_BUSINESS_ID.into(),
+                subject_id: subject.into(),
+                role_id: role.role.id,
+                scope: RoleBindingScope::Resource {
+                    resource_type: "idp.tenant".into(),
+                    scope: ResourceScope::Type,
+                },
+                created_at: now,
+            }))
+        } else {
+            None
+        };
+        Ok((before, after))
     }
 
     fn business_permission(
@@ -1172,6 +1659,7 @@ where
     fn prepare_change(
         &self,
         tx: &mut impl AccessAdminTransaction,
+        actor: &AccessActor,
         command: &AccessAdminCommand,
         now: SystemTime,
     ) -> Result<AccessChange, AccessError> {
@@ -1306,6 +1794,28 @@ where
                     .ok_or(AccessError::NotFound("tenant"))?;
                 if before.tenant.id != *tenant {
                     return Err(AccessError::InvalidStoreResponse);
+                }
+                let restoring =
+                    *status == TenantStatus::Active && before.tenant.status != TenantStatus::Active;
+                let governance = if restoring {
+                    self.existing_tenant_governance(tx, tenant)?
+                } else {
+                    None
+                };
+                if let Some(governance) = governance {
+                    if governance.state != TenantGovernanceState::Owned {
+                        return Err(AccessError::Conflict("tenant_owner_required_for_restore"));
+                    }
+                    let owner = governance
+                        .owner_subject_id
+                        .as_deref()
+                        .ok_or(AccessError::InvalidStoreResponse)?;
+                    self.active_member(tx, tenant, owner)?;
+                    if self.tenant_admin_binding(tx, tenant, owner)?.is_none() {
+                        return Err(AccessError::Conflict(
+                            "tenant_owner_admin_required_for_restore",
+                        ));
+                    }
                 }
                 let after = AccessTenantRecord {
                     tenant: Tenant {
@@ -1684,6 +2194,23 @@ where
                 if before.status == MembershipStatus::Removed {
                     return Err(AccessError::Conflict("membership_removed"));
                 }
+                if tenant != SYSTEM_TENANT_ID {
+                    if let Some(governance) = self.existing_tenant_governance(tx, tenant)? {
+                        let owner = governance.owner_subject_id.as_deref() == Some(subject_id);
+                        if actor.tenant_id == SYSTEM_TENANT_ID
+                            && owner
+                            && *status != MembershipStatus::Active
+                        {
+                            return Err(AccessError::Conflict("tenant_owner_transfer_required"));
+                        }
+                        if actor.tenant_id != SYSTEM_TENANT_ID
+                            && (owner
+                                || self.tenant_admin_binding(tx, tenant, subject_id)?.is_some())
+                        {
+                            return Err(AccessError::Forbidden);
+                        }
+                    }
+                }
                 if *status == MembershipStatus::Active && !tx.account_is_active(subject_id)? {
                     return Err(AccessError::Forbidden);
                 }
@@ -1699,6 +2226,16 @@ where
                 subject_id,
                 appointed,
             } => {
+                if !appointed && tenant != SYSTEM_TENANT_ID {
+                    if self
+                        .existing_tenant_governance(tx, tenant)?
+                        .and_then(|g| g.owner_subject_id)
+                        .as_deref()
+                        == Some(subject_id)
+                    {
+                        return Err(AccessError::Conflict("tenant_owner_transfer_required"));
+                    }
+                }
                 if *appointed {
                     self.active_member(tx, tenant, subject_id)?;
                 }
@@ -1780,6 +2317,224 @@ where
                 };
                 Ok(AccessChange::Binding { before, after })
             }
+            AccessAdminMutation::SetTenantGovernanceAdmin {
+                subject_id,
+                appointed,
+                expected_version,
+                ..
+            } => {
+                let current = self.current_tenant_governance(tx, tenant)?;
+                self.require_current_owner(tx, actor, tenant, &current)?;
+                let mut after_governance = current.clone();
+                after_governance.version = next_version(current.version, *expected_version)?;
+                if current.state != TenantGovernanceState::Owned {
+                    return Err(AccessError::Conflict("tenant_owner_required"));
+                }
+                if current.owner_subject_id.as_deref() == Some(subject_id.as_str()) && !appointed {
+                    return Err(AccessError::Conflict("tenant_owner_transfer_required"));
+                }
+                if *appointed {
+                    self.active_member(tx, tenant, subject_id)?;
+                }
+                let (before, after) =
+                    self.tenant_admin_binding_change(tx, tenant, subject_id, *appointed, now)?;
+                if before == after {
+                    return Err(AccessError::Conflict("security_admin_state"));
+                }
+                Ok(AccessChange::TenantGovernance(TenantGovernanceChange {
+                    before: Some(current),
+                    after: after_governance,
+                    tenant: None,
+                    memberships: vec![],
+                    bindings: vec![(before, after)],
+                    reason: None,
+                }))
+            }
+            AccessAdminMutation::ClaimTenantOwner {
+                subject_id,
+                expected_version,
+                ..
+            } => {
+                self.mode.validate_business_tenant(tenant)?;
+                if actor.tenant_id.as_str() != tenant.as_str() {
+                    return Err(AccessError::Forbidden);
+                }
+                let current = self.current_tenant_governance(tx, tenant)?;
+                if current.state != TenantGovernanceState::LegacyUnclaimed {
+                    return Err(AccessError::Conflict("tenant_owner_already_claimed"));
+                }
+                if !tx.has_effective_security_admin(tenant, RoleKind::TenantSecurityAdmin)?
+                    || self
+                        .tenant_admin_binding(tx, tenant, &actor.subject_id)?
+                        .is_none()
+                {
+                    return Err(AccessError::Forbidden);
+                }
+                self.active_member(tx, tenant, subject_id)?;
+                let (before, after) =
+                    self.next_governance(current, subject_id, *expected_version)?;
+                let binding =
+                    self.tenant_admin_binding_change(tx, tenant, subject_id, true, now)?;
+                Ok(AccessChange::TenantGovernance(TenantGovernanceChange {
+                    before: Some(before),
+                    after,
+                    tenant: None,
+                    memberships: vec![],
+                    bindings: vec![binding],
+                    reason: None,
+                }))
+            }
+            AccessAdminMutation::TransferTenantOwner {
+                subject_id,
+                expected_version,
+                ..
+            } => {
+                let current = self.current_tenant_governance(tx, tenant)?;
+                self.require_current_owner(tx, actor, tenant, &current)?;
+                if current.state != TenantGovernanceState::Owned {
+                    return Err(AccessError::Conflict("tenant_owner_required"));
+                }
+                if current.owner_subject_id.as_deref() == Some(subject_id) {
+                    return Err(AccessError::Conflict("tenant_owner_unchanged"));
+                }
+                self.active_member(tx, tenant, subject_id)?;
+                let old_owner = current
+                    .owner_subject_id
+                    .as_deref()
+                    .ok_or(AccessError::InvalidStoreResponse)?;
+                let old_binding =
+                    self.tenant_admin_binding_change(tx, tenant, old_owner, false, now)?;
+                if old_binding.0.is_none() {
+                    return Err(AccessError::Conflict("tenant_owner_admin_required"));
+                }
+                let new_binding =
+                    self.tenant_admin_binding_change(tx, tenant, subject_id, true, now)?;
+                let (before, after) =
+                    self.next_governance(current, subject_id, *expected_version)?;
+                Ok(AccessChange::TenantGovernance(TenantGovernanceChange {
+                    before: Some(before),
+                    after,
+                    tenant: None,
+                    memberships: vec![],
+                    bindings: vec![old_binding, new_binding],
+                    reason: None,
+                }))
+            }
+            AccessAdminMutation::ArchiveTenant {
+                expected_version,
+                reason,
+                ..
+            } => {
+                let current = self.current_tenant_governance(tx, tenant)?;
+                self.require_current_owner(tx, actor, tenant, &current)?;
+                if current.state != TenantGovernanceState::Owned {
+                    return Err(AccessError::Conflict("tenant_owner_required"));
+                }
+                let before = tx
+                    .tenant_record(tenant)?
+                    .ok_or(AccessError::NotFound("tenant"))?;
+                if before.tenant.status != TenantStatus::Active {
+                    return Err(AccessError::Conflict("tenant_not_active"));
+                }
+                let mut after_tenant = before.clone();
+                after_tenant.tenant.status = TenantStatus::Archived;
+                after_tenant.version = next_version(before.version, before.version)?;
+                let mut after_governance = current.clone();
+                after_governance.version = next_version(current.version, *expected_version)?;
+                Ok(AccessChange::TenantGovernance(TenantGovernanceChange {
+                    before: Some(current),
+                    after: after_governance,
+                    tenant: Some((before, after_tenant)),
+                    memberships: vec![],
+                    bindings: vec![],
+                    reason: Some(reason.clone()),
+                }))
+            }
+            AccessAdminMutation::RecoverTenantOwner {
+                subject_id,
+                expected_version,
+                prepare_membership,
+                reason,
+                ..
+            } => {
+                if actor.tenant_id != SYSTEM_TENANT_ID {
+                    return Err(AccessError::Forbidden);
+                }
+                let current = self.current_tenant_governance(tx, tenant)?;
+                let tenant_record = tx
+                    .tenant_record(tenant)?
+                    .ok_or(AccessError::NotFound("tenant"))?;
+                let inactive = matches!(
+                    tenant_record.tenant.status,
+                    TenantStatus::Suspended | TenantStatus::Archived
+                );
+                if current.state == TenantGovernanceState::LegacyUnclaimed && !inactive {
+                    return Err(AccessError::Conflict(
+                        "tenant_owner_recovery_requires_owner",
+                    ));
+                }
+                let target_account = tx
+                    .admin_account(None, subject_id)?
+                    .ok_or(AccessError::NotFound("account"))?;
+                let (candidate_eligible, has_eligible_member) =
+                    tx.tenant_owner_recovery_eligibility(tenant, subject_id)?;
+                if target_account.account_id != *subject_id
+                    || target_account.status != AccountIdentityStatus::Active
+                    || !candidate_eligible
+                {
+                    return Err(AccessError::Forbidden);
+                }
+                if tx.membership(SYSTEM_TENANT_ID, subject_id)?.is_some() {
+                    return Err(AccessError::Forbidden);
+                }
+                let member_before = tx.membership(tenant, subject_id)?;
+                if *prepare_membership {
+                    if !inactive {
+                        return Err(AccessError::Conflict("membership_prepare_not_allowed"));
+                    }
+                    if has_eligible_member {
+                        return Err(AccessError::Conflict("tenant_owner_recovery_member_exists"));
+                    }
+                }
+                let membership_change = match (member_before, *prepare_membership) {
+                    (None, true) => Some((
+                        None,
+                        TenantMembership {
+                            tenant_id: tenant.clone(),
+                            subject_id: subject_id.clone(),
+                            status: MembershipStatus::Active,
+                            joined_at: now,
+                            version: 1,
+                        },
+                    )),
+                    (None, false) => return Err(AccessError::NotFound("membership")),
+                    (Some(member), false) if member.status == MembershipStatus::Active => {
+                        self.active_member(tx, tenant, subject_id)?;
+                        None
+                    }
+                    (Some(_), true) => {
+                        return Err(AccessError::Conflict("membership_prepare_not_allowed"))
+                    }
+                    (Some(_), false) => return Err(AccessError::Forbidden),
+                };
+                let old_binding = if let Some(old_owner) = current.owner_subject_id.as_deref() {
+                    self.tenant_admin_binding_change(tx, tenant, old_owner, false, now)?
+                } else {
+                    (None, None)
+                };
+                let new_binding =
+                    self.tenant_admin_binding_change(tx, tenant, subject_id, true, now)?;
+                let (before, after) =
+                    self.next_governance(current, subject_id, *expected_version)?;
+                Ok(AccessChange::TenantGovernance(TenantGovernanceChange {
+                    before: Some(before),
+                    after,
+                    tenant: None,
+                    memberships: membership_change.into_iter().collect(),
+                    bindings: vec![old_binding, new_binding],
+                    reason: Some(reason.clone()),
+                }))
+            }
         }
     }
 }
@@ -1832,6 +2587,17 @@ where
             AccessAdminMutation::SetMemberStatus { .. } => AccessAdminOperation::ManageMembers,
             AccessAdminMutation::SetSecurityAdmin { .. } => {
                 AccessAdminOperation::ManageSecurityAdmins
+            }
+            AccessAdminMutation::SetTenantGovernanceAdmin { .. } => {
+                AccessAdminOperation::ManageTenantOwner
+            }
+            AccessAdminMutation::ClaimTenantOwner { .. } => AccessAdminOperation::ClaimTenantOwner,
+            AccessAdminMutation::TransferTenantOwner { .. } => {
+                AccessAdminOperation::ManageTenantOwner
+            }
+            AccessAdminMutation::ArchiveTenant { .. } => AccessAdminOperation::ArchiveTenant,
+            AccessAdminMutation::RecoverTenantOwner { .. } => {
+                AccessAdminOperation::RecoverTenantOwner
             }
         };
         let permission = super::service::admin_permission_query(
@@ -1900,12 +2666,44 @@ where
                             status: MembershipStatus::Removed | MembershipStatus::Suspended,
                             ..
                         }
+                        | AccessAdminMutation::RecoverTenantOwner { .. }
                 );
                 if tenant.status != TenantStatus::Active
                     && !(actor.tenant_id == SYSTEM_TENANT_ID && cleanup)
                 {
                     return Err(AccessError::Forbidden);
                 }
+            }
+            if matches!(
+                command.mutation,
+                AccessAdminMutation::RecoverTenantOwner { .. }
+            ) {
+                for (resource_type, action) in [
+                    ("idp.platform", "tenants.manage"),
+                    ("idp.platform", "users.bind"),
+                ] {
+                    let extra = AccessQuery {
+                        tenant_id: SYSTEM_TENANT_ID.into(),
+                        business_id: super::IDP_BUSINESS_ID.into(),
+                        subject_id: actor.subject_id.clone(),
+                        resource_type: resource_type.into(),
+                        action: action.into(),
+                        resource_id: None,
+                    };
+                    if !tx.check_permission(&extra)? {
+                        return Err(AccessError::Forbidden);
+                    }
+                }
+            }
+            if matches!(
+                command.mutation,
+                AccessAdminMutation::ClaimTenantOwner { .. }
+                    | AccessAdminMutation::TransferTenantOwner { .. }
+                    | AccessAdminMutation::ArchiveTenant { .. }
+                    | AccessAdminMutation::RecoverTenantOwner { .. }
+            ) && !tx.actor_is_recently_authenticated(actor, now, RECENT_MANAGEMENT_AUTH_SECS)?
+            {
+                return Err(AccessError::Conflict("reauthentication_required"));
             }
             if let Some((operation_id, digest)) =
                 command.mutation.device_operation(&command.tenant_id)
@@ -1919,7 +2717,36 @@ where
                     return Ok(event);
                 }
             }
-            let change = self.prepare_change(tx, &command, now)?;
+            let mut governance_receipt = command.mutation.governance_request(&command.tenant_id);
+            if let Some(receipt) = &mut governance_receipt {
+                receipt.actor_id = actor.subject_id.clone();
+                let saved = tx.governance_request_receipt(
+                    &receipt.actor_id,
+                    &receipt.operation,
+                    &receipt.request_id,
+                )?;
+                if let Some(saved) = saved {
+                    if saved.parameter_digest != receipt.parameter_digest
+                        || saved.tenant_id != receipt.tenant_id
+                    {
+                        return Err(AccessError::Conflict("governance.request_conflict"));
+                    }
+                    return Ok(AccessAuditEvent {
+                        id: saved.audit_id.clone(),
+                        occurred_at: now,
+                        context: context.clone(),
+                        tenant_id: saved.tenant_id.clone(),
+                        target_business_id: Some(super::IDP_BUSINESS_ID.into()),
+                        operation: command.mutation.operation(),
+                        change: AccessChange::GovernanceReceipt {
+                            tenant_id: saved.tenant_id,
+                            version: saved.version,
+                            audit_id: saved.audit_id,
+                        },
+                    });
+                }
+            }
+            let change = self.prepare_change(tx, actor, &command, now)?;
             tx.apply_change(&change, now)?;
             if let AccessChange::Membership { after, .. } = &change {
                 if after.status == MembershipStatus::Removed
@@ -1954,6 +2781,15 @@ where
                 tx.append_device_audit(&event, operation_id, &digest)?;
             } else {
                 tx.append_audit(&event)?;
+            }
+            if let Some(mut receipt) = governance_receipt {
+                receipt.version = match &event.change {
+                    AccessChange::TenantGovernance(change) => change.after.version,
+                    AccessChange::Tenant { after, .. } => after.version,
+                    _ => return Err(AccessError::InvalidStoreResponse),
+                };
+                receipt.audit_id = event.id.clone();
+                tx.insert_governance_request_receipt(&receipt)?;
             }
             Ok(event)
         })
@@ -2047,4 +2883,64 @@ fn validate_created_range(
         return Err(AccessError::InvalidInput("created_time_range"));
     }
     Ok(())
+}
+
+impl<S, C, I> TenantGovernanceService for CoreAccessAdminService<S, C, I>
+where
+    S: AccessAdminStore,
+    C: Clock + Send + Sync,
+    I: IdGenerator + Send + Sync,
+{
+    fn tenant_governance_summary(
+        &self,
+        context: AccessAdminContext,
+        tenant_id: String,
+    ) -> Result<TenantGovernanceSummary, AccessError> {
+        self.store.admin_transaction(|tx| {
+            self.authorize_management_read(
+                tx,
+                &context,
+                &tenant_id,
+                AccessAdminOperation::ManageTenantOwner,
+            )?;
+            let governance = self.current_tenant_governance(tx, &tenant_id)?;
+            let member = tx.membership(&tenant_id, &context.actor.subject_id)?;
+            let is_member = member
+                .as_ref()
+                .is_some_and(|m| m.status == MembershipStatus::Active)
+                && tx.account_is_active(&context.actor.subject_id)?;
+            let is_tenant_admin = is_member
+                && self
+                    .tenant_admin_binding(tx, &tenant_id, &context.actor.subject_id)?
+                    .is_some();
+            let is_owner = governance.owner_subject_id.as_deref()
+                == Some(&context.actor.subject_id)
+                && is_tenant_admin;
+            let platform_admin = context.actor.tenant_id == SYSTEM_TENANT_ID;
+            let can_manage_admins =
+                platform_admin || (governance.state == TenantGovernanceState::Owned && is_owner);
+            let tenant = tx
+                .tenant(&tenant_id)?
+                .ok_or(AccessError::NotFound("tenant"))?;
+            let inactive_recoverable = matches!(
+                tenant.status,
+                TenantStatus::Suspended | TenantStatus::Archived
+            );
+            let can_claim = tenant.status == TenantStatus::Active
+                && governance.state == TenantGovernanceState::LegacyUnclaimed
+                && !platform_admin
+                && is_tenant_admin;
+            Ok(TenantGovernanceSummary {
+                can_transfer: can_manage_admins && tenant.status == TenantStatus::Active,
+                can_archive: can_manage_admins && tenant.status == TenantStatus::Active,
+                can_recover: platform_admin
+                    && (governance.state == TenantGovernanceState::Owned || inactive_recoverable),
+                governance,
+                is_owner,
+                is_tenant_admin,
+                can_claim,
+                can_manage_admins,
+            })
+        })
+    }
 }

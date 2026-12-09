@@ -147,7 +147,9 @@ pub(crate) fn bind_product(
     .map_err(db_error)?;
     let access_version: String = access.get("module_version");
     let access_mode: String = access.get("tenancy_mode");
-    if access_version != "tenant_v6" || access_mode != mode_name(scope.mode) {
+    if !crate::access::supported_access_version(&access_version)
+        || access_mode != mode_name(scope.mode)
+    {
         return rollback(
             tx,
             StoreError::Conflict("registration_email.scope_mismatch"),

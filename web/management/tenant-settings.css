@@ -1,0 +1,34 @@
+.tenant-governance-page { display: grid; gap: 20px; max-width: 1040px; }
+.tenant-governance-page > * { min-width: 0; }
+.tenant-settings-card .ant-card-extra .ant-btn-link { padding-inline: 4px; }
+.tenant-settings-card .ant-alert { margin-block: 0 16px; }
+.tenant-settings-card .ant-card-body > .ant-alert:last-child { margin-block: 16px 0; }
+.tenant-policy-form { --label-width: clamp(108px, 17%, 156px); }
+.tenant-policy-row {
+  display: grid; grid-template-columns: var(--label-width) minmax(0, 1fr); align-items: start;
+  column-gap: 20px; padding-block: 14px;
+}
+.tenant-policy-row:first-child { padding-top: 0; }
+.tenant-policy-row > label, .tenant-setting-label { line-height: 32px; font-weight: 600; }
+.tenant-policy-toggle, .tenant-policy-channels { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-height: 32px; }
+.tenant-policy-channels { flex-direction: column; align-items: flex-start; justify-content: center; }
+.tenant-policy-row > .ant-select { width: min(100%, 380px); }
+.tenant-setting-help { color: var(--management-muted, #53647a); line-height: 1.6; }
+.tenant-policy-domains { display: grid; justify-items: start; gap: 8px; min-width: 0; padding-block: 4px; }
+.tenant-policy-domain { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; width: 100%; }
+.tenant-policy-domain .ant-input { width: min(100%, 240px); }
+.tenant-policy-domain .ant-btn-link { padding-inline: 4px; }
+.tenant-settings-actions { display: flex; flex-wrap: wrap; gap: 8px; border-top: 1px solid var(--management-border, #dbe2ea); margin-top: 12px; padding-top: 18px; }
+.tenant-owner-summary { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0 0 20px; }
+.tenant-owner-summary dt { margin-bottom: 4px; color: var(--management-muted, #53647a); font-size: 13px; }
+.tenant-owner-summary dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .tenant-policy-row { display: flex; flex-direction: column; gap: 6px; padding-block: 10px; }
+  .tenant-policy-row > label, .tenant-setting-label { line-height: 1.6; }
+  .tenant-policy-toggle, .tenant-policy-channels { min-height: 24px; }
+  .tenant-policy-row > .ant-select { width: 100%; }
+  .tenant-policy-domain .ant-input { width: 100%; }
+  .tenant-settings-card .ant-card-body { padding: 16px; }
+  .tenant-settings-card .ant-card-head { padding-inline: 16px; }
+  .tenant-owner-summary { flex-direction: column; }
+}

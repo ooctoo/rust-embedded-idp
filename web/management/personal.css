@@ -1,0 +1,69 @@
+:root {
+  font: 400 15px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", sans-serif;
+  color: #23344d;
+  background: #f4f6fa;
+  --account-ink: #23344d;
+  --account-muted: #54637a;
+  --account-line: #dbe1ea;
+  --account-control: #8997aa;
+  --account-primary: #405b83;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.portal-masthead { background: white; border-bottom: 1px solid var(--account-line); }
+.portal-masthead > div { min-height: 60px; display: flex; align-items: center; gap: 16px; padding: 0 clamp(20px, 4vw, 56px); }
+.portal-wordmark { font-size: 20px; font-weight: 750; color: var(--account-primary); }
+.portal-masthead > div > span { padding-inline-start: 16px; border-inline-start: 1px solid var(--account-line); font-size: 14px; font-weight: 600; }
+#personal-account-menu { position: relative; min-width: 0; max-width: 55%; margin-inline-start: auto; }
+.personal-main, .signup-main { padding: clamp(28px, 8vh, 88px) 18px 40px; }
+.personal-main > *, .signup-main > * { width: 100%; max-width: 440px; margin: 0 auto; }
+.personal-card { padding: clamp(22px, 4vw, 34px); background: white; border: 1px solid var(--account-line); border-radius: 10px; overflow-wrap: anywhere; }
+.personal-card h1, .personal-card h2, .personal-card p { margin: 0; }
+.personal-card h1 { font-size: clamp(24px, 3vw, 29px); line-height: 1.35; letter-spacing: -.025em; font-weight: 650; }
+.personal-card h2 { font-size: 18px; line-height: 1.45; font-weight: 650; }
+.personal-heading, .tenant-panel-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; margin-bottom: 24px; }
+.personal-heading > div { min-width: 0; }
+.personal-card p { color: var(--account-muted); }
+.personal-card form { display: grid; gap: 18px; }
+.personal-card label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; }
+.personal-card label small { font-weight: 400; color: var(--account-muted); line-height: 1.5; }
+.personal-card input, .personal-card button { font: inherit; border-radius: 6px; min-height: 42px; }
+.personal-card input { width: 100%; min-width: 0; padding: 8px 12px; color: inherit; border: 1px solid var(--account-control); background: white; font-size: 16px; font-weight: 400; }
+.personal-card input:focus { outline: 2px solid var(--account-primary); outline-offset: -2px; }
+.personal-card button { padding: 8px 16px; color: var(--account-ink); border: 1px solid var(--account-control); background: white; cursor: pointer; font-size: 14px; font-weight: 550; }
+.personal-card button:hover:not(:disabled) { background: #edf2f8; border-color: var(--account-primary); }
+.personal-card button:disabled { opacity: .55; cursor: not-allowed; }
+.personal-card button[type=submit], .personal-card button.primary { background: var(--account-primary); color: white; border-color: var(--account-primary); }
+.personal-card button[type=submit]:hover:not(:disabled), .personal-card button.primary:hover:not(:disabled) { background: #30486d; }
+.personal-card button.destructive { background: #a23227; border-color: #a23227; }
+.personal-card button.destructive:hover:not(:disabled) { background: #7b211a; }
+.personal-card button:focus-visible { outline: 2px solid var(--account-primary); outline-offset: 2px; }
+.personal-card :is(h1, h2):focus { outline: none; }
+.personal-card .actions, .tenant-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.account-links:not(:empty) { justify-content: space-between; margin-top: 18px; border-top: 1px solid var(--account-line); padding-top: 10px; }
+.account-links button, .tenant-row-actions button, .personal-card button[value=resend-verification] { color: var(--account-primary); border-color: transparent; background: transparent; padding-inline: 6px; }
+.personal-card button[value=resend-verification]:hover:not(:disabled) { background: #edf2f8; color: var(--account-primary); }
+.personal-card .notice { padding: 10px 14px; margin-bottom: 18px; border-inline-start: 3px solid #3b8271; background: #eef5f2; }
+.personal-card [role=alert] { color: #852921; background: #fcf1ee; border-color: #b3362c; }
+.personal-main:has(.account-workspace) { padding-top: clamp(24px, 5vh, 54px); }
+.personal-main > .account-workspace { padding: 0; max-width: 896px; border: 0; background: transparent; }
+.tenant-panel { background: white; border: 1px solid var(--account-line); border-radius: 8px; padding: clamp(18px, 3vw, 28px); }
+.tenant-panel-heading { margin-bottom: 0; }
+.tenant-list { list-style: none; margin: 20px 0 0; padding: 0; }
+.tenant-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--account-line); padding: 10px 0; min-height: 58px; }
+.tenant-list strong { min-width: 0; }
+.tenant-list li:last-child { padding-bottom: 0; }
+.tenant-panel .tenant-empty { padding-block: 26px 6px; margin-top: 18px; border-top: 1px solid var(--account-line); }
+.tenant-panel form { margin-top: 22px; max-width: 560px; }
+.signup-brand { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--account-line); padding-bottom: 20px; margin-bottom: 24px; }
+.signup-logo { object-fit: contain; max-width: min(8rem, 32%); max-height: 3rem; }
+.signup-brand strong { font-size: 16px; }
+.signup-brand p { margin-top: 3px; font-size: 14px; }
+.signup-card h1 { margin: 0 0 22px; }
+@media (max-width: 480px) {
+  .portal-masthead > div { min-height: 52px; }
+  .personal-main, .signup-main { padding: 24px 14px; }
+  .personal-card button, .personal-card input { min-height: 44px; }
+  .tenant-panel-heading { align-items: flex-start; }
+  .tenant-panel-heading .actions { width: 100%; }
+}

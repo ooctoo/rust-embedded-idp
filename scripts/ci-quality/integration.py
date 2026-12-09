@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "run_live_postgres_checks.sh"
 sys.path.insert(0, str(ROOT / "scripts"))
 from n2_ci_runtime import run_bounded
+from shared_postgres_fixture import database
 
 
 IMAGE = "postgres:18.6-bookworm"
@@ -44,9 +46,13 @@ EXPECTED_TEST_TARGETS = {
     f"tests/{name}.rs" for name in (
         "live_postgres", "live_access", "live_access_admin", "live_access_bootstrap",
         "live_access_tenants", "live_business_admin", "live_pool", "live_tenant_registration",
-        "live_bootstrap_admin", "live_reference_host",
+        "live_bootstrap_admin", "live_reference_host", "live_integration_credentials", "live_platform_account_governance",
     )
 }
+CREDENTIAL_MIGRATION_TEST = (
+    "access::integration_credentials::tests::"
+    "upgrade_existing_decision_services_preserves_credentials_without_user_info_access"
+)
 SUMMARY_PATTERN = re.compile(
     r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;",
     re.MULTILINE,
@@ -58,7 +64,7 @@ class RunInterrupted(Exception):
 
 
 class Runner:
-    def __init__(self, output_dir: Path, playwright: Path | None = None):
+    def __init__(self, output_dir: Path, playwright: Path | None = None, pg_container: str | None = None):
         self.output_dir = output_dir
         self.playwright = playwright
         self.browser_status = "not_requested" if playwright is None else "not_run"
@@ -75,11 +81,14 @@ class Runner:
         self.result_path = output_dir / "integration-result.json"
         self.owner = secrets.token_hex(12)
         self.container = f"idp-ci-pg-{self.owner}"
+        self.shared_container = pg_container
+        self.shared_database = ExitStack()
         self.uri = ""
         self.image_id: str | None = None
         self.source_sha: str | None = None
         self.runtime: dict[str, str | bool] = {}
         self.test_summaries: list[dict] = []
+        self.credential_migration = "not_run"
         self.live_failure_diagnostics: list[dict] = []
         self.cleaning_up = False
         self.command_groups_confirmed = True
@@ -198,6 +207,9 @@ class Runner:
         return 0, labels if isinstance(labels, dict) else {}
 
     def cleanup(self) -> None:
+        if self.shared_container:
+            self.shared_database.close()
+            return
         # The exact generated name is filtered first; removal is allowed only after label readback.
         code, output = self.run_command(
             "check-owned-container",
@@ -255,6 +267,17 @@ class Runner:
 
     def start_database(self) -> str | None:
         self.phase = "postgres_start"
+        if self.shared_container:
+            db = self.shared_database.enter_context(database(self.shared_container, test_role_management=True))
+            self.uri = db.uri
+            self.secret_values.extend([db.uri, db.uri.split(":", 2)[2].split("@", 1)[0]])
+            self.command_env["EMBEDDED_IDP_TEST_PG_CONNECTION_URI"] = self.uri
+            self.runtime["postgresVersion"] = db.version
+            code, output = self.run_command("read-shared-postgres-image",
+                ["docker", "inspect", "--format={{.Image}}", self.shared_container], timeout=15)
+            if code != 0: return "could not identify the shared PostgreSQL image"
+            self.image_id = output.strip()
+            return None
         code, output = self.run_command(
             "verify-postgres-image",
             ["docker", "image", "inspect", "--format={{.Id}}", IMAGE],
@@ -349,6 +372,22 @@ class Runner:
             })
         return summaries
 
+    def run_credential_migration(self) -> None:
+        code, output = self.run_command(
+            "integration-credential-migration",
+            ["cargo", "test", "--locked", "-p", "embedded-idp-storage-postgres",
+             "--lib", CREDENTIAL_MIGRATION_TEST, "--", "--ignored", "--exact"],
+            timeout=COMMAND_TIMEOUT_SECONDS,
+        )
+        summaries = self.parse_test_summaries(output)
+        if (code != 0 or output.splitlines().count(f"test {CREDENTIAL_MIGRATION_TEST} ... ok") != 1
+                or len(summaries) != 1 or summaries[0]["status"] != "ok"
+                or summaries[0]["passed"] != 1 or summaries[0]["failed"] or summaries[0]["ignored"]):
+            self.credential_migration = "failed"
+            self.fail("expected the named live credential migration test to pass exactly once")
+            return
+        self.credential_migration = "passed"
+
     @staticmethod
     def parse_live_failure_diagnostics(output: str) -> list[dict]:
         # Rust's final failures list comes after the panic details; export
@@ -437,16 +476,18 @@ class Runner:
                     if code != 0:
                         self.live_failure_diagnostics = self.parse_live_failure_diagnostics(test_output)
                         self.fail(f"existing live Postgres checks failed (exit {code})")
-                        self.run_command("private-postgres-failure-diagnostic",
-                                         ["docker", "logs", "--tail", "150", self.container], timeout=15)
+                        if not self.shared_container:
+                            self.run_command("private-postgres-failure-diagnostic",
+                                             ["docker", "logs", "--tail", "150", self.container], timeout=15)
                     elif (len(self.test_summaries) != len(EXPECTED_TEST_TARGETS)
                           or {item["target"] for item in self.test_summaries} != EXPECTED_TEST_TARGETS):
-                        self.fail("expected exactly 10 distinct live test targets")
+                        self.fail(f"expected exactly {len(EXPECTED_TEST_TARGETS)} distinct live test targets")
                     elif any(item["status"] != "ok" or item["passed"] <= 0 or item["failed"] or item["ignored"]
                              for item in self.test_summaries):
                         self.fail("one or more live test targets had failures, no passes, or ignored cases")
                     else:
-                        if self.playwright is not None:
+                        self.run_credential_migration()
+                        if self.failure is None and self.playwright is not None:
                             self.run_multi_tenant_browser()
                         if self.failure is None:
                             self.phase = "complete"
@@ -488,11 +529,12 @@ class Runner:
             "startedAt": self.started.isoformat(),
             "finishedAt": finished.isoformat(),
             "durationSeconds": round(time.monotonic() - self.started_monotonic, 3),
-            "postgresImage": IMAGE,
+            "postgresImage": IMAGE if not self.shared_container else None,
             "postgresImageId": self.image_id,
             "sourceSha": self.source_sha,
             "runtime": self.runtime,
             "testTargets": self.test_summaries,
+            "credentialMigration": self.credential_migration,
             "liveFailureDiagnostics": self.live_failure_diagnostics,
             "multiTenantBrowser": self.browser_status,
             "multiTenantBrowserDiagnostics": self.browser_diagnostics,
@@ -516,12 +558,13 @@ def default_output() -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the real Postgres integration suite in an owned Docker container.")
     parser.add_argument("--output-dir", type=Path, help="new or empty directory for public result JSON and private diagnostic log")
+    parser.add_argument("--pg-container", help="reuse a running PostgreSQL 18 container with a private test database")
     parser.add_argument("--multi-tenant-playwright", type=Path,
                         help="run the additional multi-tenant browser gate using this locked Playwright module")
     arguments = parser.parse_args(argv)
     output_dir = (arguments.output_dir or default_output()).expanduser().absolute()
     playwright = arguments.multi_tenant_playwright
-    runner = Runner(output_dir, playwright.expanduser().absolute() if playwright else None)
+    runner = Runner(output_dir, playwright.expanduser().absolute() if playwright else None, arguments.pg_container)
     def handle_signal(signum, _frame):
         runner.fail(f"runner interrupted by signal {signum}")
         if not runner.cleaning_up:

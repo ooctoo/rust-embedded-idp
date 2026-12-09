@@ -55,6 +55,7 @@ struct RegisterBody {
     email: String,
     password: String,
     display_name: Option<String>,
+    username: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,14 +84,15 @@ async fn register(
         return invalid_tenant();
     }
     match call(move || {
-        state
-            .service
-            .register_account(RegisterTenantAccountCommand {
+        state.service.register_account_with_username(
+            RegisterTenantAccountCommand {
                 tenant_id: body.tenant_id,
                 email: body.email,
                 password: SecretString::new(body.password),
                 display_name: body.display_name,
-            })
+            },
+            body.username,
+        )
     })
     .await
     {
@@ -192,6 +194,14 @@ fn registration_error(error: TenantRegistrationError) -> Response {
                 "registration is temporarily unavailable",
             )
         }
+        TenantRegistrationError::Store(StoreError::Conflict(
+            field @ ("username" | "username_required" | "username_disabled"),
+        )) => (StatusCode::BAD_REQUEST, field, "tenant username is invalid"),
+        TenantRegistrationError::Store(StoreError::Conflict("username_unavailable")) => (
+            StatusCode::CONFLICT,
+            "username_unavailable",
+            "tenant username is unavailable",
+        ),
         TenantRegistrationError::InvalidContract(_) => (
             StatusCode::BAD_REQUEST,
             "invalid_registration",

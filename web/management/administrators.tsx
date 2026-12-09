@@ -73,7 +73,7 @@ function PlatformAccountTable({ client, email }: { client: ManagementClient; ema
       empty={!result.page?.items.length} emptyText="没有符合条件的用户">
     <Table<Account> rowKey="account_id" dataSource={result.page?.items ?? []} loading={result.loading} pagination={false} scroll={{ x: 520 }} columns={[
       { title: "用户", render: (_, a) => <>{a.display_name || a.email}<br />{a.email}<br /><Typography.Text type="secondary">{a.account_id}</Typography.Text></> },
-      { title: "操作", render: (_, a) => <Button aria-label={`管理系统管理员 ${a.email}`} onClick={event => { trigger.current = event.currentTarget; setSubject(a.account_id); }}>管理员授权</Button> },
+      { title: "操作", render: (_, a) => <Button type="link" size="small" aria-label={`管理系统管理员 ${a.email}`} onClick={event => { trigger.current = event.currentTarget; setSubject(a.account_id); }}>管理员授权</Button> },
     ]} /></ReadState>{!result.loading && !result.error && result.controls}
     {subject && <AdministratorDrawer client={client} tenant="0" subject={subject} close={() => { setSubject(undefined); requestAnimationFrame(() => trigger.current?.focus()); }} />}
   </>;
@@ -82,7 +82,7 @@ function PlatformAccountTable({ client, email }: { client: ManagementClient; ema
 export function PlatformAdministrators({ client }: { client: ManagementClient }) {
   const [email, setEmail] = useState<string>();
   const formId = useId().replace(/[^A-Za-z0-9_-]/g, "");
-  return <Card title="系统管理员" className="management-card management-workflow-page">
+  return <Card className="management-card management-workflow-page">
     <Typography.Paragraph>搜索已有用户并查看平台管理员状态。只有已有有效平台成员身份的用户才能被任命。</Typography.Paragraph>
     <Form name={`system-admin-search-${formId}`} layout="inline" className="management-filter" onFinish={(v: { email?: string }) => setEmail(v.email?.trim() ?? "")}>
       <Form.Item name="email" label="邮箱"><Input allowClear maxLength={254} /></Form.Item><Button htmlType="submit">查询用户</Button>

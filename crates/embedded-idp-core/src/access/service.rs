@@ -67,6 +67,9 @@ pub enum AccessListScope {
     SubjectTenants {
         subject_id: String,
     },
+    ManageableSubjectTenants {
+        subject_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +79,14 @@ pub enum AccessSortOrder {
 }
 
 impl AccessListScope {
+    pub fn tenant_selection(subject: &str, purpose: crate::AccessTokenPurpose) -> Self {
+        let subject_id = subject.to_owned();
+        match purpose {
+            crate::AccessTokenPurpose::Business => Self::SubjectTenants { subject_id },
+            crate::AccessTokenPurpose::Management => Self::ManageableSubjectTenants { subject_id },
+        }
+    }
+
     fn is_management(&self) -> bool {
         matches!(
             self,
@@ -272,6 +283,10 @@ pub enum AccessAdminOperation {
     ManageGrants,
     BindUser,
     ManageSecurityAdmins,
+    ClaimTenantOwner,
+    ManageTenantOwner,
+    ArchiveTenant,
+    RecoverTenantOwner,
 }
 
 pub(super) fn admin_permission_query(
@@ -322,6 +337,50 @@ pub(super) fn admin_permission_query(
                 "access.manage"
             }
             .into(),
+            resource_id: None,
+        });
+    }
+    if matches!(
+        operation,
+        AccessAdminOperation::ClaimTenantOwner
+            | AccessAdminOperation::ManageTenantOwner
+            | AccessAdminOperation::ArchiveTenant
+    ) {
+        mode.validate_business_tenant(target_tenant_id)?;
+        let platform_actor = actor.tenant_id == SYSTEM_TENANT_ID;
+        if !platform_actor && actor.tenant_id != target_tenant_id {
+            return Err(AccessError::Forbidden);
+        }
+        let (tenant_id, resource_type) = if platform_actor {
+            (SYSTEM_TENANT_ID, "idp.platform")
+        } else {
+            (target_tenant_id, "idp.tenant")
+        };
+        return Ok(AccessQuery {
+            tenant_id: tenant_id.into(),
+            business_id: IDP_BUSINESS_ID.into(),
+            subject_id: actor.subject_id.clone(),
+            resource_type: resource_type.into(),
+            action: if platform_actor {
+                "access.manage"
+            } else {
+                "members.manage"
+            }
+            .into(),
+            resource_id: None,
+        });
+    }
+    if operation == AccessAdminOperation::RecoverTenantOwner {
+        mode.validate_business_tenant(target_tenant_id)?;
+        if actor.tenant_id != SYSTEM_TENANT_ID {
+            return Err(AccessError::Forbidden);
+        }
+        return Ok(AccessQuery {
+            tenant_id: SYSTEM_TENANT_ID.into(),
+            business_id: IDP_BUSINESS_ID.into(),
+            subject_id: actor.subject_id.clone(),
+            resource_type: "idp.platform".into(),
+            action: "access.manage".into(),
             resource_id: None,
         });
     }
@@ -379,7 +438,11 @@ pub(super) fn admin_permission_query(
                 | AccessAdminOperation::ReadTenants
                 | AccessAdminOperation::ManageCatalog
                 | AccessAdminOperation::ManageClients
-                | AccessAdminOperation::ManageAccountSecurity => {
+                | AccessAdminOperation::ManageAccountSecurity
+                | AccessAdminOperation::ClaimTenantOwner
+                | AccessAdminOperation::ManageTenantOwner
+                | AccessAdminOperation::ArchiveTenant
+                | AccessAdminOperation::RecoverTenantOwner => {
                     unreachable!()
                 }
             },

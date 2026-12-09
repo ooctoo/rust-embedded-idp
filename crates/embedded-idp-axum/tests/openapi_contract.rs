@@ -72,6 +72,96 @@ fn generated_contract_is_current_and_references_resolve() {
 }
 
 #[test]
+fn personal_tenant_registration_and_governance_contract_is_current() {
+    let value = embedded_idp_axum::openapi::personal_governance::document();
+    let rendered = format!("{}\n", serde_json::to_string_pretty(&value).unwrap());
+    assert_eq!(
+        rendered,
+        include_str!("../../../docs/api/personal-governance-openapi.json"),
+        "regenerate using export_personal_governance_openapi"
+    );
+    let inventory = include_str!("../../../docs/api/route-inventory.md");
+    assert!(inventory.contains("`/auth/signup/`"));
+    assert!(inventory.contains("`/auth/signup/fields`"));
+    assert!(inventory.contains("`tenant_id`、`tenant_name`、`username_mode` 和发布主题 `theme`"));
+    let mut operation_ids = BTreeSet::new();
+    for (path, item) in value["paths"].as_object().unwrap() {
+        assert!(inventory.contains(path), "inventory missing {path}");
+        for operation in item.as_object().unwrap().values() {
+            assert!(operation_ids.insert(operation["operationId"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(operation_ids.len(), 49);
+    assert!(
+        value["paths"]["/admin/tenant-branding/self"]["put"]["requestBody"]["content"]
+            ["application/json"]["schema"]["$ref"]
+            == "#/components/schemas/TenantBrandingDraft"
+    );
+    assert_eq!(
+        value["paths"]["/admin/tenants/{tenant}/branding/logo"]["put"]["requestBody"]["content"]
+            ["image/png"]["schema"]["contentMediaType"],
+        "image/png"
+    );
+    assert_eq!(
+        value["paths"]["/branding/assets/{asset}"]["get"]["responses"]["200"]["content"]
+            ["image/png"]["schema"]["format"],
+        "binary"
+    );
+    assert_eq!(
+        value["paths"]["/auth/personal/registrations"]["post"]["responses"]["202"]["description"],
+        "HTTP response"
+    );
+    assert_eq!(
+        value["paths"]["/auth/personal/login"]["post"]["parameters"][0]["name"],
+        "Origin"
+    );
+    assert_eq!(
+        value["paths"]["/auth/personal/tenants"]["get"]["security"],
+        json!([{"PersonalCookie":[]}])
+    );
+    let tenant = &value["components"]["schemas"]["PersonalTenant"]["properties"];
+    assert_eq!(tenant["can_set_username"]["type"], "boolean");
+    assert_eq!(tenant["can_leave"]["type"], "boolean");
+    assert!(
+        value["paths"]["/admin/tenant-governance/self/admins/{subject}"]["put"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|parameter| parameter["name"] == "If-Match")
+    );
+    assert_eq!(
+        value["paths"]["/admin/accounts/{account_id}/authentication-freeze"]["post"]["requestBody"]
+            ["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/FreezeRequest"
+    );
+    assert_eq!(
+        value["paths"]["/admin/accounts/{account_id}/authentication-unfreeze"]["post"]["responses"]
+            ["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/AuthenticationFreezeReceipt"
+    );
+    fn refs(v: &Value, root: &Value) {
+        match v {
+            Value::Object(map) => {
+                if let Some(r) = map.get("$ref") {
+                    let p = r.as_str().unwrap().strip_prefix('#').unwrap();
+                    assert!(root.pointer(p).is_some(), "{p}");
+                }
+                for child in map.values() {
+                    refs(child, root);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    refs(child, root);
+                }
+            }
+            _ => {}
+        }
+    }
+    refs(&value, &value);
+}
+
+#[test]
 fn password_change_contract_is_conditional_and_matches_http_error_boundary() {
     let value = serde_json::to_value(business_document()).unwrap();
     let paths = [
@@ -485,7 +575,18 @@ fn shared_oidc_contract_is_current_complete_and_separate_from_business_entries()
         .as_str()
         .unwrap()
         .contains("Device-bound authorization codes require matching proof"));
-    assert_eq!(token["parameters"].as_array().unwrap().len(), 5);
+    let headers = token["parameters"].as_array().unwrap();
+    assert_eq!(headers.len(), 6);
+    assert!(headers.iter().any(|p| p["name"] == "Origin"));
+    assert_eq!(
+        headers
+            .iter()
+            .filter(|p| p["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("x-device-")))
+            .count(),
+        5
+    );
     assert!(token["parameters"]
         .as_array()
         .unwrap()
@@ -550,13 +651,22 @@ fn shared_oidc_contract_is_current_complete_and_separate_from_business_entries()
         r#""response_types_supported":["code"]"#,
         r#""grant_types_supported":["authorization_code"]"#,
         r#""code_challenge_methods_supported":["S256"]"#,
-        r#""scopes_supported":["openid","profile","email"]"#,
+        r#""scopes_supported":supported_scopes"#,
         r#""token_endpoint_auth_methods_supported":["none","client_secret_basic","client_secret_post"]"#,
     ] {
         assert!(host.contains(metadata), "host discovery drift: {metadata}");
     }
     assert!(host
         .contains(r#""id_token_signing_alg_values_supported":[config.signing_algorithm.name()]"#));
+    // Base scopes are always published; the integration scope only when the
+    // host enforces per-user grants. Both must stay inside the schema enum.
+    assert!(host.contains(r#"vec!["openid", "profile", "email", "integration.entitlements"]"#));
+    assert!(host.contains(r#"vec!["openid", "profile", "email"]"#));
+    assert!(host.contains(".is_some_and(|i| i.enforce_user_grants)"));
+    assert_eq!(
+        value["components"]["schemas"]["Discovery"]["properties"]["scopes_supported"]["items"]["enum"],
+        json!(["openid", "profile", "email", "integration.entitlements"])
+    );
     for key_fields in [
         ["kid", "kty", "alg", "use", "n", "e"].as_slice(),
         ["kid", "kty", "alg", "use", "pub"].as_slice(),
@@ -2169,7 +2279,8 @@ impl TenantOidcAuthorizationService for SharedOidc {
             return Err(TenantAuthError::InvalidAuthorization);
         }
         Ok(TenantCodeExchangeResult {
-            login: successful_session(),
+            browser_origin: None,
+            login: successful_session().into(),
             id_token: Some(SecretString::new("id-fixture")),
             scope: "openid profile email".into(),
         })
@@ -3166,3 +3277,8 @@ async fn security_combinations_and_challenges_are_preserved() {
             .is_some()
     );
 }
+
+#[path = "openapi_contract/integration.rs"]
+mod integration;
+#[path = "openapi_contract/oidc_login_profiles.rs"]
+mod oidc_login_profiles;

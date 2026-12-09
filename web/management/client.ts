@@ -1,3 +1,4 @@
+import { loginProfileFrom, profilePath, type LoginProfile } from "./oidc-profiles-client";
 export interface Capabilities {
   tenancy_enabled: boolean;
   login_tenant_policy: "fixed" | "choose_after_authentication";
@@ -21,7 +22,7 @@ function responseCode(value: unknown): string | undefined {
     item.error && typeof item.error === "object" && !Array.isArray(item.error) ? (item.error as Record<string, unknown>).code : undefined);
   return typeof code === "string" ? code : undefined;
 }
-function sameSecurityIdentity(session: Session, expected: SecurityIdentity) {
+function sameSecurityIdentity(session: Session, expected: Session) {
   return session.tenant_id === expected.tenant_id && session.account_id === expected.account_id &&
     session.session_id === expected.session_id && session.client_id === expected.client_id;
 }
@@ -53,12 +54,113 @@ export interface TenantPage {
 export interface AuthState {
   capabilities?: Capabilities;
   session?: Session;
+  accountName?: string;
+  tenantWorkspace?: { tenantName: string; canSwitchTenant: boolean };
   selecting: boolean;
   accessExpiresAt?: number;
   sessionChanged?: boolean;
 }
 
 export interface AdminPage<T> { items: T[]; has_more: boolean; next_cursor?: string | null }
+export const integrationScopes = ["decisions.check","userinfo.profile","userinfo.email","userinfo.entitlements"] as const;
+export type IntegrationScope = typeof integrationScopes[number];
+export interface ServiceBindingInput { business_id: string; token_profile: string; scopes?: IntegrationScope[]; expected?: {client_id: string; issuer: string; audience: string} }
+export interface ServiceBinding extends ServiceBindingInput { client_id: string; issuer: string; audience: string }
+export interface ApplicationKey {
+  credential_id: string; expires_at_unix_secs: number; old_valid_until_unix_secs: number | null;
+  status: "current" | "retiring" | "retired" | "expired" | "revoked"; usable: boolean;
+}
+export type ApplicationAuthMode = "direct" | "dual" | "oauth_only";
+export type ApplicationAuthMethod = "client_secret_basic" | "private_key_jwt" | "tls_client_auth";
+const authMethods: readonly string[] = ["client_secret_basic","private_key_jwt","tls_client_auth"];
+export type ApplicationAuthSettings = {mode:ApplicationAuthMode;version:number;method:ApplicationAuthMethod;methods: ApplicationAuthMethod[];issuer?: string;tokenEndpoint?: string;mtlsTokenEndpoint?: string};
+export type ApplicationMaterial = {material_id:string;method:ApplicationAuthMethod;key_id:string;expires_at:number;retire_at:number|null;revoked:boolean};
+export type ApplicationKeyUsage = {last_authenticated_at: number | null; last_success_at: number | null;
+  buckets: {hour: number; endpoint: "decisions" | "userinfo" | "token"; mode: "direct" | "exchange" | "oauth"; outcome: string; count: number}[]};
+export interface ApplicationService {
+  service_id: string; tenant_id: string; name: string; status: "active" | "disabled";
+  bindings: ServiceBinding[]; grant_version: number; read_user_info: boolean; credentials: ApplicationKey[];
+}
+export type CredentialChange =
+  | { kind: "register"; name: string; bindings: ServiceBindingInput[]; read_user_info?: boolean }
+  | { kind: "issue" | "disable"; service_id: string }
+  | { kind: "revoke" | "rotate"; service_id: string; credential_id: string };
+const serviceUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+function applicationBindingFrom(item: unknown): ServiceBinding {
+    const b = object(item);
+    const {business_id, token_profile, client_id, issuer, audience} = b;
+    if (typeof business_id !== "string" || !business_id || typeof token_profile !== "string" || !token_profile ||
+        typeof client_id !== "string" || !client_id || typeof issuer !== "string" || !issuer ||
+        typeof audience !== "string" || !audience) throw invalidResponse();
+    const scopes = b.scopes;
+  if (scopes !== undefined && (!Array.isArray(scopes) || new Set(scopes).size !== scopes.length ||
+    scopes.some(scope => !integrationScopes.includes(scope)))) throw invalidResponse();
+  return {business_id, token_profile, client_id, issuer, audience, scopes: scopes as IntegrationScope[] | undefined};
+}
+function applicationServiceFrom(input: unknown, tenant: string, id?: string): ApplicationService {
+  const s = object(input);
+  if (s.tenant_id !== tenant || typeof s.service_id !== "string" || !serviceUuid.test(s.service_id) ||
+      (id !== undefined && s.service_id !== id) || typeof s.name !== "string" ||
+      (s.status !== "active" && s.status !== "disabled") || !Array.isArray(s.bindings) || !Array.isArray(s.credentials) ||
+      (s.read_user_info !== undefined && typeof s.read_user_info !== "boolean") ||
+      (s.grant_version !== undefined && (!Number.isSafeInteger(s.grant_version) || Number(s.grant_version) < 1))) throw invalidResponse();
+  const bindings = s.bindings.map(applicationBindingFrom);
+  const credentials = s.credentials.map(item => {
+    const k = object(item);
+    if (typeof k.credential_id !== "string" || !serviceUuid.test(k.credential_id) ||
+        !Number.isSafeInteger(k.expires_at_unix_secs) || !(k.old_valid_until_unix_secs === null || Number.isSafeInteger(k.old_valid_until_unix_secs)) ||
+        !["current", "retiring", "retired", "expired", "revoked"].includes(String(k.status)) || typeof k.usable !== "boolean") throw invalidResponse();
+    return {credential_id: k.credential_id, expires_at_unix_secs: Number(k.expires_at_unix_secs),
+      old_valid_until_unix_secs: k.old_valid_until_unix_secs as number | null, status: k.status as ApplicationKey["status"], usable: k.usable};
+  });
+  return {service_id:s.service_id, tenant_id:tenant, name:s.name, status:s.status,
+    read_user_info:s.read_user_info === true, grant_version:Number(s.grant_version ?? 1), bindings, credentials};
+}
+export interface GovernanceSummary {
+  tenant_id: string; version: number; state: "legacy_unclaimed" | "owned"; owner_account_id: string | null;
+  is_owner: boolean; is_tenant_admin: boolean; can_claim: boolean; can_transfer: boolean;
+  can_manage_admins: boolean; can_archive: boolean; can_recover: boolean;
+}
+export type GovernanceAction = "claim-owner" | "transfer-owner" | "appoint" | "remove-admin" | "archive" | "recover";
+type GovernanceHeaders = { "If-Match": string; "Idempotency-Key": string };
+export interface BrandingFields {
+  display_name: string | null; tagline: string | null; locale: "zh-CN" | "en" | null; primary_color: string | null; logo_asset_id: string | null;
+}
+export interface PublishedBranding extends BrandingFields {version: number; asset_id: string | null}
+export interface BrandingSnapshot {
+  tenant_id: string; version: number; draft: BrandingFields;
+  published: PublishedBranding | null; previous_published: PublishedBranding | null;
+}
+function brandingSnapshot(value: unknown, tenant: string): BrandingSnapshot {
+  const row = object(value);
+  const isAssetId = (id: unknown) => id === null || typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+  function fields(raw: unknown, published: boolean) {
+    const v = object(raw);
+    return [v.display_name, v.tagline].every(text => text === null || typeof text === "string") &&
+      (v.locale === null || v.locale === "zh-CN" || v.locale === "en") &&
+      (v.primary_color === null || typeof v.primary_color === "string" && /^#[0-9a-f]{6}$/i.test(v.primary_color)) &&
+      isAssetId(v.logo_asset_id) && (!published || (Number.isSafeInteger(v.version) && Number(v.version) > 0 && isAssetId(v.asset_id)));
+  }
+  if (row.tenant_id !== tenant || !Number.isSafeInteger(row.version) || Number(row.version) < 0 ||
+      !fields(row.draft, false) || [row.published, row.previous_published].some(v => v !== null && !fields(v,true))) throw invalidResponse();
+  return row as unknown as BrandingSnapshot;
+}
+export type RegistrationPolicy = {
+  version: number; tenant_id: string; allowed_fixed_entries: string[]; allow_registration: boolean; member_self_service?: boolean; channels: string[];
+  email_proof: "verified_account" | "fresh_challenge"; username_mode: "off" | "optional" | "required";
+  email_domains: {domain: string; include_subdomains: boolean}[];
+};
+
+function registrationPolicy(value: unknown, tenant: string): RegistrationPolicy {
+  const r = object(value);
+  if (r.tenant_id !== tenant || !Number.isSafeInteger(r.version) || Number(r.version) < 1
+    || (r.member_self_service !== undefined && typeof r.member_self_service !== "boolean")
+    || typeof r.allow_registration !== "boolean" || !["verified_account", "fresh_challenge"].includes(String(r.email_proof))
+    || !["off", "optional", "required"].includes(String(r.username_mode))
+    || ![r.channels, r.allowed_fixed_entries].every(v => Array.isArray(v) && v.every(s => typeof s === "string"))
+    || !Array.isArray(r.email_domains) || !r.email_domains.every(v => v && typeof v.domain === "string" && typeof v.include_subdomains === "boolean")) throw invalidResponse();
+  return r as unknown as RegistrationPolicy;
+}
 export type SortOrder = "asc" | "desc";
 export interface ManagedTenant {
   tenant_id: string; name: string; status: "active" | "suspended" | "archived";
@@ -77,7 +179,7 @@ export interface DirectoryPermission extends PermissionKey { tenant_id: string; 
 export interface PermissionDirectoryFilter { resource_type?: string; category?: DirectoryPermission["category"]; enabled?: boolean }
 export interface PermissionChange { before: DirectoryPermission | null; after: DirectoryPermission }
 export interface AuditRecord {
-  audit_id: string; occurred_at_unix_secs: number; actor_id: string; actor_domain: string;
+  audit_id: string; occurred_at_unix_secs: number; actor_id: string; actor_domain: string | null;
   actor_session_id: string | null; authentication_source: string; target_domain: string;
   target_business_id: string | null; operation: string; request_id: string;
 }
@@ -92,10 +194,11 @@ const permissionName = (value: unknown): value is string => typeof value === "st
 const permissionId = (key: PermissionKey) => `${key.business_id}::${key.resource_type}::${key.action}`;
 function auditRecordFrom(value: unknown, target: string): AuditRecord {
   const r = object(value);
-  if (!(r.target_business_id === null || permissionName(r.target_business_id)) || r.target_domain !== target || ![r.audit_id, r.actor_id, r.actor_domain, r.authentication_source, r.request_id].every(validId) ||
+  if (!(r.target_business_id === null || permissionName(r.target_business_id)) || r.target_domain !== target || ![r.audit_id, r.actor_id, r.authentication_source, r.request_id].every(validId) ||
+      !(r.actor_domain === null && r.authentication_source === "personal_session" || validId(r.actor_domain)) ||
       !(r.actor_session_id === null || validId(r.actor_session_id)) || !permissionName(r.operation) || !validTime(r.occurred_at_unix_secs)) throw invalidResponse();
   return { audit_id: r.audit_id as string, occurred_at_unix_secs: r.occurred_at_unix_secs as number,
-    actor_id: r.actor_id as string, actor_domain: r.actor_domain as string, actor_session_id: r.actor_session_id as string | null,
+    actor_id: r.actor_id as string, actor_domain: r.actor_domain as string | null, actor_session_id: r.actor_session_id as string | null,
     authentication_source: r.authentication_source as string, target_domain: target, target_business_id: r.target_business_id as string | null, operation: r.operation as string, request_id: r.request_id as string };
 }
 function auditFilterQuery(filter: AuditFilter, cursor?: string) {
@@ -175,7 +278,7 @@ export interface SessionFilter {
 
 export interface ManagedClient {
   client_id: string; client_name: string; redirect_uris: string[];
-  client_type: "public_desktop" | "confidential_web";
+  client_type: "public_desktop" | "confidential_web" | "profile_public" | "profile_confidential";
   pkce_required: boolean; client_secret_configured: boolean;
 }
 export interface ClientFilter { client_type?: ManagedClient["client_type"]; pkce_required?: boolean }
@@ -186,10 +289,11 @@ function clientFrom(value: unknown): ManagedClient {
   if (!validId(c.client_id) || typeof c.client_name !== "string" || !c.client_name.trim() ||
       !Array.isArray(c.redirect_uris) || c.redirect_uris.length === 0 || c.redirect_uris.length > 32 ||
       !c.redirect_uris.every(u => typeof u === "string" && u.length > 0) ||
-      !["public_desktop", "confidential_web"].includes(String(c.client_type)) ||
+      !["public_desktop", "confidential_web", "profile_public", "profile_confidential"].includes(String(c.client_type)) ||
       typeof c.pkce_required !== "boolean" || typeof c.client_secret_configured !== "boolean" ||
-      (c.client_type === "public_desktop" && (!c.pkce_required || c.client_secret_configured)) ||
-      (c.client_type === "confidential_web" && !c.client_secret_configured)) throw invalidResponse();
+      (c.client_type === "profile_confidential" && !c.pkce_required) ||
+      (["public_desktop","profile_public"].includes(String(c.client_type)) && (!c.pkce_required || c.client_secret_configured)) ||
+      (["confidential_web","profile_confidential"].includes(String(c.client_type)) && !c.client_secret_configured)) throw invalidResponse();
   return { client_id: c.client_id, client_name: c.client_name, redirect_uris: [...c.redirect_uris],
     client_type: c.client_type as ManagedClient["client_type"], pkce_required: c.pkce_required, client_secret_configured: c.client_secret_configured };
 }
@@ -353,6 +457,14 @@ function invalidResponse() {
   return new ManagementError("管理服务响应无效，请重新登录或联系管理员。");
 }
 
+function selectionTicketFrom(value: unknown) {
+  const result = object(value);
+  if (result.status !== "tenant_selection_required" || typeof result.selection_ticket !== "string" ||
+      !/^[\w-]+$/.test(result.selection_ticket) || typeof result.expires_in !== "number" ||
+      !Number.isSafeInteger(result.expires_in) || result.expires_in <= 0) throw invalidResponse();
+  return { ticket: result.selection_ticket, expiresAt: Date.now() + result.expires_in * 1000 };
+}
+
 function sessionFrom(value: unknown): Session {
   const s = object(value);
   if (![s.tenant_id, s.account_id, s.session_id].every(v => typeof v === "string" && v.length)) {
@@ -364,6 +476,9 @@ function sessionFrom(value: unknown): Session {
 
 // Credentials never enter React state, browser storage or the legacy API-key client.
 export class ManagementClient {
+  readonly integrationAdminEnabled: boolean;
+  readonly governanceEnabled: boolean;
+  readonly registrationPolicyEnabled: boolean;
   private basePath: string;
   private credentials?: Credentials;
   private selection?: { ticket: string; expiresAt: number };
@@ -385,7 +500,10 @@ export class ManagementClient {
       revision: this.mutationSnapshot.revision + (delta > 0 ? 1 : 0) };
   }
 
-  constructor(basePath = "/api", options: { mode?: "token" | "cookie" | "development_login"; browserConfig?: BrowserClientConfig } = {}) {
+  constructor(basePath = "/api", options: { integrationAdminEnabled?: boolean; governanceEnabled?: boolean; registrationPolicyEnabled?: boolean; mode?: "token" | "cookie" | "development_login"; browserConfig?: BrowserClientConfig } = {}) {
+    this.integrationAdminEnabled = options.integrationAdminEnabled === true;
+    this.governanceEnabled = options.governanceEnabled === true;
+    this.registrationPolicyEnabled = this.governanceEnabled && options.registrationPolicyEnabled === true;
     this.development = developmentBrowserMode(options.mode, options.browserConfig);
     if (!/^\/(?!\/)[\w/.-]*$/.test(basePath) || basePath.split("/").includes("..")) {
       throw new Error("管理 API 前缀必须是同源绝对路径。");
@@ -466,9 +584,13 @@ export class ManagementClient {
   };
 
   private publish() {
+    const session = this.credentials?.session;
+    const previous = this.state.session;
     this.state = {
       capabilities: this.state.capabilities,
-      session: this.credentials?.session,
+      session,
+      ...(session && previous && sameSecurityIdentity(session, previous)
+        ? { tenantWorkspace: this.state.tenantWorkspace, accountName: this.state.accountName } : {}),
       ...(this.sessionChanged ? { sessionChanged: true } : {}),
       selecting: !!this.selection,
       accessExpiresAt: this.credentials?.tokens.access_expires_at_unix_secs,
@@ -489,19 +611,21 @@ export class ManagementClient {
   }
 
   private async request(path: string, method = "GET", body?: unknown, authorization?: string, target?: string, business?: string,
-    success?: { status: number; json: boolean }): Promise<unknown> {
+    success?: { status: number; json: boolean; png?: boolean }, conditionalHeaders?: GovernanceHeaders): Promise<unknown> {
     let response: Response;
     try {
+      const pngBody = body instanceof Blob && body.type === "image/png";
       response = await fetch(`${this.basePath}/admin${path}`, {
         method,
         headers: {
-          Accept: "application/json",
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          Accept: success?.png ? "image/png" : "application/json",
+          ...conditionalHeaders,
+          ...(body === undefined ? {} : { "Content-Type": pngBody ? "image/png" : "application/json" }),
           ...(authorization ? { Authorization: authorization } : {}),
           ...(target === undefined ? {} : { "X-Embedded-Idp-Tenant-Id": target }),
           ...(business === undefined ? {} : { "X-Embedded-IdP-Business-Id": business }),
         },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: pngBody ? body : body === undefined ? undefined : JSON.stringify(body),
         credentials: "omit", cache: "no-store", redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
@@ -514,16 +638,32 @@ export class ManagementClient {
         403: "当前账号无权执行此操作。",
         404: path.startsWith("/auth/") ? "管理入口不可用，请检查宿主接入配置。" : "目标资源不存在或不可见，请重新加载。",
         409: "数据已变化或操作与当前状态冲突，请重新加载后核对。",
+        413: "提交内容超过大小限制，请缩小后重试。",
+        415: "文件格式不受支持，请更换文件后重试。",
         429: "操作过于频繁，请稍后重试。",
       };
       const failure = await response.json().catch(() => undefined);
-      throw new ManagementError(messages[response.status] ?? "管理服务暂时不可用，请稍后重试。", response.status, responseCode(failure));
+      const code = responseCode(failure);
+      if (path.startsWith("/integration/services") && code) {
+        const reasons: Record<string,string> = {
+          invalid_request: "请核对业务标识与宿主登记的令牌配置，同一绑定只能登记一次。",
+          credential_in_use: "服务已有有效凭证，请使用轮换。",
+          rotation_in_progress: "上次轮换仍在过渡期。请先完成产品切换，再退役旧凭证或等待过渡期结束。",
+          credential_not_current: "所选凭证已不能轮换，请重新读取凭证状态。",
+          secret_already_issued: "该凭证已签发，密钥只能显示一次。请核对凭证状态；密钥丢失时可撤销并重新签发。",
+          service_disabled: "该服务已停用，无法签发凭证。",
+          request_conflict: "请求编号已用于另一项操作，请重新读取服务后核对。",
+        };
+        if (Object.hasOwn(reasons, code)) throw new ManagementError(reasons[code],response.status,code);
+      }
+      throw new ManagementError(messages[response.status] ?? "管理服务暂时不可用，请稍后重试。", response.status, code);
     }
     if (success && response.status !== success.status) throw invalidResponse();
     if (response.status === 204) return undefined;
-    if (success?.json) {
+    if (success?.json || success?.png) {
       const contentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-      if (contentType !== "application/json") throw invalidResponse();
+      if (contentType !== (success.png ? "image/png" : "application/json")) throw invalidResponse();
+      if (success.png) return response.blob();
     }
     try { return await response.json(); } catch { throw invalidResponse(); }
   }
@@ -548,7 +688,20 @@ export class ManagementClient {
     if (!response.ok) {
       const messages: Record<number, string> = { 400: "请求无效，请重新操作。", 401: "凭证无效或已过期，请重新登录。", 403: "当前账号无权执行此操作。", 409: "浏览器会话已被其他页面替换，请重新加载。", 429: "操作过于频繁，请稍后重试。" };
       const failure = await response.json().catch(() => ({}));
-      throw new ManagementError(messages[response.status] ?? "管理服务暂时不可用，请稍后重试。", response.status, responseCode(failure));
+      const code = responseCode(failure);
+      if (path.startsWith("/integration/services") && code) {
+        const reasons: Record<string,string> = {
+          invalid_request: "请核对业务标识与宿主登记的令牌配置，同一绑定只能登记一次。",
+          credential_in_use: "服务已有有效凭证，请使用轮换。",
+          rotation_in_progress: "上次轮换仍在过渡期。请先完成产品切换，再退役旧凭证或等待过渡期结束。",
+          credential_not_current: "所选凭证已不能轮换，请重新读取凭证状态。",
+          secret_already_issued: "该凭证已签发，密钥只能显示一次。请核对凭证状态；密钥丢失时可撤销并重新签发。",
+          service_disabled: "该服务已停用，无法签发凭证。",
+          request_conflict: "请求编号已用于另一项操作，请重新读取服务后核对。",
+        };
+        if (Object.hasOwn(reasons, code)) throw new ManagementError(reasons[code],response.status,code);
+      }
+      throw new ManagementError(messages[response.status] ?? "管理服务暂时不可用，请稍后重试。", response.status, code);
     }
     if (response.status === 204) return undefined;
     try { return await response.json(); } catch { throw invalidResponse(); }
@@ -568,9 +721,7 @@ export class ManagementClient {
     this.sessionChanged = false;
     const result = object(value);
     if (allowSelection && result.status === "tenant_selection_required" && this.canChoose()) {
-      if (typeof result.selection_ticket !== "string" || !/^[\w-]+$/.test(result.selection_ticket) ||
-          typeof result.expires_in !== "number" || !Number.isSafeInteger(result.expires_in) || result.expires_in <= 0) throw invalidResponse();
-      this.selection = { ticket: result.selection_ticket, expiresAt: Date.now() + result.expires_in * 1000 };
+      this.selection = selectionTicketFrom(result);
     } else {
       if (result.status !== "authenticated") throw invalidResponse();
       const session = sessionFrom(result.session);
@@ -712,14 +863,14 @@ export class ManagementClient {
   }
 
   private async authenticated(path: string, method = "GET", body?: unknown, target?: string, business?: string,
-    success?: { status: number; json: boolean }) {
+    success?: { status: number; json: boolean; png?: boolean }, conditionalHeaders?: GovernanceHeaders) {
     const revision = this.revision;
     const mutation = method !== "GET" && !path.startsWith("/auth/");
     if (mutation) this.mutationActivity(1);
     try {
       const c = await this.access();
       this.current(revision);
-      const result = await this.request(path, method, body, `Bearer ${c.tokens.access_token}`, target, business, success);
+      const result = await this.request(path, method, body, `Bearer ${c.tokens.access_token}`, target, business, success, conditionalHeaders);
       this.current(revision);
       return result;
     } catch (error) {
@@ -778,6 +929,244 @@ export class ManagementClient {
     return tenantDetailFrom(await this.authenticated(`/tenants/${encodeURIComponent(tenant)}`), tenant);
   }
 
+  private applicationServicesTarget(tenant: string) {
+    this.requireTarget(tenant);
+    if (!this.integrationAdminEnabled || !this.state.capabilities?.tenancy_enabled) throw new ManagementError("应用凭证管理尚未启用。", 403);
+    return this.state.session?.tenant_id === "0" ? tenant : undefined;
+  }
+  async previewApplicationBinding(tenant: string, input: ServiceBindingInput): Promise<ServiceBinding> {
+    const target = this.applicationServicesTarget(tenant);
+    const query = new URLSearchParams({business_id:input.business_id.trim(), token_profile:input.token_profile.trim()});
+    const binding = applicationBindingFrom(await this.authenticated(`/integration/binding-options?${query}`, "GET", undefined, target));
+    if (binding.business_id !== query.get("business_id") || binding.token_profile !== query.get("token_profile")) throw invalidResponse();
+    return binding;
+  }
+  async applicationBindingOptions(tenant: string, cursor?: string) {
+    const target = this.applicationServicesTarget(tenant);
+    const query = new URLSearchParams({limit:"30"});
+    if (cursor) query.set("cursor", cursor);
+    const value = object(await this.authenticated(`/integration/binding-options?${query}`, "GET", undefined, target));
+    if (typeof value.grants_enabled !== "boolean") throw invalidResponse();
+    return {...pageFrom(value, applicationBindingFrom), grantsEnabled: value.grants_enabled};
+  }
+
+  async updateApplicationGrants(tenant: string, service: ApplicationService, bindings: ServiceBindingInput[],
+    confirmed_additions: ServiceBindingInput[], reason?: string) {
+    const target = this.applicationServicesTarget(tenant);
+    if (service.tenant_id !== tenant || !serviceUuid.test(service.service_id)) throw invalidResponse();
+    const receipt = object(await this.authenticated(`/integration/services/${service.service_id}/grants`, "PUT", {
+      expected_version: service.grant_version, request_id: secureRandomUuid(), bindings, confirmed_additions, reason,
+    }, target));
+    if (receipt.service_id !== service.service_id || !Number.isSafeInteger(receipt.grant_version) ||
+        Number(receipt.grant_version) < service.grant_version) throw invalidResponse();
+    return this.getApplicationService(tenant, service.service_id);
+  }
+  async applicationKeyUsage(tenant: string, service: string, key: string): Promise<ApplicationKeyUsage> {
+    const target = this.applicationServicesTarget(tenant);
+    if (!serviceUuid.test(service) || !serviceUuid.test(key)) throw invalidResponse();
+    const value = object(await this.authenticated(`/integration/services/${service}/credentials/${key}/usage`, "GET", undefined, target));
+    for (const field of ["last_authenticated_at","last_success_at"]) {
+      if (value[field] !== null && (!Number.isSafeInteger(value[field]) || Number(value[field]) < 0)) throw invalidResponse();
+    }
+    if (value.credential_id !== key || !Array.isArray(value.buckets)) throw invalidResponse();
+    const buckets = value.buckets.map(bucket => {
+      const entry = object(bucket);
+      if (!Number.isSafeInteger(entry.hour) || Number(entry.hour) < 0 || !Number.isSafeInteger(entry.count) ||
+        Number(entry.count) < 1 || (entry.endpoint !== "decisions" && entry.endpoint !== "userinfo" && entry.endpoint !== "token") ||
+        (entry.mode !== "direct" && entry.mode !== "exchange" && entry.mode !== "oauth") ||
+        typeof entry.outcome !== "string") throw invalidResponse();
+      return {hour:Number(entry.hour), count:Number(entry.count), endpoint:entry.endpoint as "decisions" | "userinfo" | "token", mode:entry.mode as "direct" | "exchange" | "oauth", outcome:entry.outcome};
+    });
+    return {last_authenticated_at: value.last_authenticated_at as number | null,
+      last_success_at:value.last_success_at as number | null,buckets};
+  }
+
+  async applicationAuthentication(tenant: string, service: string, update?: {mode: ApplicationAuthMode; method: ApplicationAuthMethod; expected_version: number; reason: string}): Promise<ApplicationAuthSettings> {
+    const target = this.applicationServicesTarget(tenant);
+    if (!serviceUuid.test(service)) throw invalidResponse();
+    const value = object(await this.authenticated(`/integration/services/${service}/authentication`,
+      update ? "PUT" : "GET", update && {...update,request_id:secureRandomUuid(),confirmed:true}, target));
+    if ((value.mode !== "direct" && value.mode !== "dual" && value.mode !== "oauth_only") ||
+        !Number.isSafeInteger(value.version) || Number(value.version) < 1) throw invalidResponse();
+    if (!authMethods.includes(String(value.method)) || value.supported_methods !== undefined &&
+      (!Array.isArray(value.supported_methods) || value.supported_methods.some(method => !authMethods.includes(method)))) throw invalidResponse();
+    return {mode:value.mode as ApplicationAuthMode,version:Number(value.version),method:value.method as ApplicationAuthMethod,
+      methods:(value.supported_methods ?? []) as ApplicationAuthMethod[],
+      issuer:typeof value.issuer === "string" ? value.issuer : undefined,
+      tokenEndpoint:typeof value.token_endpoint === "string" ? value.token_endpoint : undefined,
+      mtlsTokenEndpoint:typeof value.mtls_token_endpoint === "string" ? value.mtls_token_endpoint : undefined};
+  }
+
+  async applicationMaterials(tenant: string, service: string): Promise<ApplicationMaterial[]> {
+    const target = this.applicationServicesTarget(tenant);
+    if (!serviceUuid.test(service)) throw invalidResponse();
+    const value = object(await this.authenticated(`/integration/services/${service}/materials`, "GET", undefined, target));
+    if (!Array.isArray(value.items)) throw invalidResponse();
+    return value.items.map(item => {
+      const row = object(item);
+      if (typeof row.material_id !== "string" || !serviceUuid.test(row.material_id) ||
+          !authMethods.includes(String(row.method)) || typeof row.key_id !== "string" || typeof row.revoked !== "boolean" ||
+          !Number.isSafeInteger(row.expires_at) || (row.retire_at !== null && !Number.isSafeInteger(row.retire_at))) throw invalidResponse();
+      return row as ApplicationMaterial;
+    });
+  }
+
+  async changeApplicationMaterial(tenant: string, service: string, input:
+    {method: ApplicationAuthMethod; public_material:string; expires_at:number; replacing?:string; overlap_seconds?:number} |
+    {revoke:string}) {
+    const target = this.applicationServicesTarget(tenant);
+    if (!serviceUuid.test(service) || ("revoke" in input && !serviceUuid.test(input.revoke))) throw invalidResponse();
+    const root = `/integration/services/${service}/materials`;
+    return this.authenticated("revoke" in input ? `${root}/${input.revoke}/revoke` : root, "POST",
+      "revoke" in input ? {request_id:secureRandomUuid()} : {...input,request_id:secureRandomUuid()}, target);
+
+  }
+  async listApplicationServices(tenant: string, cursor?: string) {
+    const target = this.applicationServicesTarget(tenant);
+    const query = new URLSearchParams({limit:"20"});
+    if (cursor) query.set("cursor", cursor);
+    return pageFrom(await this.authenticated(`/integration/services?${query}`, "GET", undefined, target), value => applicationServiceFrom(value, tenant));
+  }
+  async getApplicationService(tenant: string, id: string) {
+    const target = this.applicationServicesTarget(tenant);
+    if (!serviceUuid.test(id)) throw new ManagementError("无效的服务 ID。", 400);
+    return applicationServiceFrom(await this.authenticated(`/integration/services/${id}`, "GET", undefined, target), tenant, id);
+  }
+  async changeApplicationService(tenant: string, change: CredentialChange): Promise<{service: ApplicationService; secret?: string}> {
+    const target = this.applicationServicesTarget(tenant);
+    const id = change.kind === "register" ? undefined : change.service_id;
+    if ((id !== undefined && !serviceUuid.test(id)) || ("credential_id" in change && !serviceUuid.test(change.credential_id))) {
+      throw new ManagementError("无效的服务或凭证 ID。", 400);
+    }
+    let path = "/integration/services";
+    const body: Record<string, unknown> = {request_id:secureRandomUuid()};
+    if (change.kind === "register") {
+      body.name = change.name.trim(); body.bindings = change.bindings; body.read_user_info = change.read_user_info;
+    } else {
+      path += `/${id}`;
+      if (change.kind === "disable") path += "/disable";
+      else {
+        path += "/credentials";
+        if ("credential_id" in change) path += `/${change.credential_id}/${change.kind}`;
+      }
+    }
+    const issuing = change.kind === "register" || change.kind === "issue" || change.kind === "rotate";
+    const data = object(await this.authenticated(path, "POST", body, target, undefined, {status: issuing ? 201 : 200, json:true}));
+    if (!issuing) return {service:applicationServiceFrom(data, tenant, id)};
+    const service = applicationServiceFrom(data.service, tenant, id);
+    const key = data.credential_secret;
+    const parts = typeof key === "string" ? key.split(".") : [];
+    if (typeof key !== "string" || parts.length !== 3 || parts[0] !== "idps1" || parts[1] !== data.credential_id ||
+        !/^[a-f0-9]{64}$/i.test(parts[2]) || service.service_id !== data.service_id ||
+        !service.credentials.some(k => k.credential_id === data.credential_id) ||
+        (change.kind === "register" && change.read_user_info !== service.read_user_info)) throw invalidResponse();
+    return {service, secret:key};
+  }
+
+  private brandingTarget(tenant: string): {path:string; header?:string} {
+    this.requireTarget(tenant);
+    if (this.state.session?.tenant_id !== "0") return {path:"/tenant-branding/self"};
+    this.requireTenantPlatform();
+    requireId(tenant);
+    if (tenant === "." || tenant === "..") return {path:"/tenant-branding/self",header:tenant};
+    return {path:`/tenants/${encodeURIComponent(tenant)}/branding`};
+  }
+
+  async getBranding(tenant: string) {
+    const {path,header} = this.brandingTarget(tenant);
+    return brandingSnapshot(await this.authenticated(path,"GET",undefined,header),tenant);
+  }
+
+  async updateBranding(current: BrandingSnapshot, action: "draft" | "publish" | "rollback", draft?: BrandingFields) {
+    const {path,header} = this.brandingTarget(current.tenant_id);
+    const body = { ...(action === "draft" ? draft : {}), expected_version: current.version, request_id: secureRandomUuid() };
+    const reply = await this.authenticated(action === "draft" ? path : path + "/" + action, action === "draft" ? "PUT" : "POST", body, header);
+    return brandingSnapshot(reply, current.tenant_id);
+  }
+
+  async uploadBrandingLogo(current: BrandingSnapshot, file: File) {
+    if (file.type !== "image/png" || !file.size || file.size > 256 * 1024)
+      throw new ManagementError("请选择不超过 256 KiB 的 PNG 图片。", 400);
+    const {path,header} = this.brandingTarget(current.tenant_id);
+    const result = object(await this.authenticated(path + "/logo", "PUT", file,
+      header, undefined, undefined, {"If-Match": `"${current.version}"`, "Idempotency-Key": secureRandomUuid()}));
+    if (typeof result.logo_asset_id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(result.logo_asset_id)) throw invalidResponse();
+    return result.logo_asset_id;
+  }
+
+  async previewBrandingLogo(tenant: string, id: string) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new ManagementError("Logo 标识无效。", 400);
+    const {path,header} = this.brandingTarget(tenant);
+    const result = await this.authenticated(path + "/logo-preview/" + encodeURIComponent(id), "GET",
+      undefined, header, undefined, {status:200, json:false, png:true});
+    if (!(result instanceof Blob) || !result.size) throw invalidResponse();
+    return result;
+  }
+  async tenantRegistrationPolicy(tenant: string) {
+    this.requireTarget(tenant);
+    return registrationPolicy(await this.authenticated("/tenant-governance/self/registration", "GET", undefined, tenant), tenant);
+  }
+
+  async updateRegistrationPolicy(policy: RegistrationPolicy, saved?: RegistrationPolicy) {
+    const { version, tenant_id, allowed_fixed_entries: _allowed, ...settings } = policy;
+    if (saved && (saved.version !== version || saved.tenant_id !== tenant_id)) throw invalidResponse();
+    const changed = Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
+      !saved || JSON.stringify(value) !== JSON.stringify(saved[key as keyof RegistrationPolicy])));
+    this.requireTarget(tenant_id);
+    return registrationPolicy(await this.authenticated("/tenant-governance/self/registration", "PATCH",
+      {...changed, expected_version:version}, tenant_id), tenant_id);
+  }
+
+  async rotateJoinLink(policy: RegistrationPolicy, requestId: string) {
+    this.requireTarget(policy.tenant_id);
+    const data = object(await this.authenticated("/tenant-governance/self/registration/rotate-link", "POST",
+      {expected_version:policy.version, request_id:requestId}, policy.tenant_id));
+    if (!Number.isSafeInteger(data.expires_at) || (data.link !== null && (typeof data.link !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.link)))) throw invalidResponse();
+    if (typeof data.personal_origin === "string" && data.link) {
+      const url = new URL(data.personal_origin);
+      if (url.origin !== data.personal_origin || !["http:", "https:"].includes(url.protocol)) throw invalidResponse();
+      return {value: url.origin + "/personal/#join=" + data.link, expires: Number(data.expires_at)};
+    }
+    return {value: data.link as string | null, expires: Number(data.expires_at)};
+  }
+
+  async governanceSummary(tenant: string): Promise<GovernanceSummary> {
+    this.requireTarget(tenant);
+    const row = object(await this.authenticated("/tenant-governance/self", "GET", undefined, tenant));
+    if (row.tenant_id !== tenant || !Number.isSafeInteger(row.version) || Number(row.version) < 1 ||
+      !(row.state === "legacy_unclaimed" && row.owner_account_id === null || row.state === "owned" && validId(row.owner_account_id)) ||
+      !["is_owner", "is_tenant_admin", "can_claim", "can_transfer", "can_manage_admins", "can_archive", "can_recover"].every(key => typeof row[key] === "boolean")) throw invalidResponse();
+    return row as unknown as GovernanceSummary;
+  }
+
+  async changeGovernance(summary: GovernanceSummary, action: GovernanceAction, subject: string, reason: string, prepareMembership = false) {
+    const tenant = summary.tenant_id;
+    this.requireTarget(tenant);
+    const allowed = { "claim-owner": summary.can_claim, "transfer-owner": summary.can_transfer,
+      appoint: summary.can_manage_admins, "remove-admin": summary.can_manage_admins, archive: summary.can_archive, recover: summary.can_recover };
+    if (!allowed[action]) throw new ManagementError("当前账号无权执行此操作。", 403);
+    if (action !== "archive" && (!validId(subject) || subject === "." || subject === "..")) throw new ManagementError("请选择目标账号。", 400);
+    if ((action === "archive" || action === "recover") && !reason.trim()) throw new ManagementError("请填写操作原因。", 400);
+    const base = "/tenant-governance/self";
+    const requestId = secureRandomUuid();
+    const conditions = { expected_version: summary.version, request_id: requestId };
+    let result: unknown;
+    if (action === "appoint" || action === "remove-admin") {
+      result = await this.authenticated(`${base}/admins/${encodeURIComponent(subject)}`, action === "appoint" ? "PUT" : "DELETE",
+        undefined, tenant, undefined, undefined, { "If-Match": `"${summary.version}"`, "Idempotency-Key": requestId });
+    } else if (action === "recover") {
+      this.requireTenantPlatform();
+      result = await this.authenticated(base + "/owner-recovery", "POST",
+        { ...conditions, target_account_id: subject, reason: reason.trim(), prepare_membership: prepareMembership }, tenant);
+    } else {
+      result = await this.authenticated(base + "/" + action, "POST", action === "archive" ?
+        { ...conditions, reason: reason.trim() } : { ...conditions, target_account_id: subject }, tenant);
+    }
+    const receipt = object(result);
+    if (!Number.isSafeInteger(receipt.version) || Number(receipt.version) < summary.version || !validId(receipt.audit_id)) throw invalidResponse();
+    return { version: Number(receipt.version), audit_id: String(receipt.audit_id) };
+  }
+
   async createTenant(tenant: string, name: string, allowRegistration: boolean, administrator: InitialAdministrator): Promise<TenantDetail> {
     this.requireTenantPlatform(); this.requireTarget(tenant);
     if (!/^[A-Za-z0-9_.-]{1,128}$/.test(tenant) || !administrator || !(administrator.kind === "existing" && administrator.subject_id || administrator.kind === "new" && administrator.email && administrator.password)) throw new ManagementError("请填写有效租户 ID 及首位管理员信息。", 400);
@@ -817,11 +1206,46 @@ export class ManagementClient {
     return account;
   }
 
+  async accountAuthentication(subject: string, change?: { frozen: boolean; reason: string; version: number; secured: boolean }) {
+    this.requirePlatform(); requireId(subject);
+    const path = `/accounts/${encodeURIComponent(subject)}/authentication`;
+    const result = object(change ? await this.authenticated(path + (change.frozen ? "-freeze" : "-unfreeze"), "POST", {
+      reason: change.reason.trim(), expected_version: change.version, request_id: secureRandomUuid(),
+      ...(change.frozen ? {} : { credentials_secured: change.secured }),
+    }) : await this.authenticated(path));
+    if (result.account_id !== subject || typeof result.frozen !== "boolean" ||
+      !Number.isSafeInteger(result.version) || Number(result.version) < 0 ||
+      (change && (result.frozen !== change.frozen || !validId(result.audit_id)))) throw invalidResponse();
+    return { frozen: result.frozen, version: Number(result.version), auditId: typeof result.audit_id === "string" ? result.audit_id : undefined };
+  }
+
+  async readLoginProfile(clientId: string, tenant: string, platform: boolean): Promise<LoginProfile | null> {
+    this.requireTarget(tenant);
+    if (platform) this.requireTenantPlatform();
+    else if (this.state.session?.tenant_id !== tenant) throw new ManagementError("请使用当前租户的管理入口。", 403);
+    const reply = await this.authenticated(profilePath(clientId, platform));
+    if (!platform) return loginProfileFrom(reply, clientId, tenant);
+    const row = object(reply);
+    if (row.client_id !== clientId) throw invalidResponse();
+    return row.profile === null ? null : loginProfileFrom(row.profile, clientId, tenant);
+  }
+
+  async writeLoginProfile(profile: LoginProfile, platform: boolean) {
+    this.requireTarget(profile.tenant_id);
+    if (platform) this.requireTenantPlatform();
+    else if (this.state.session?.tenant_id !== profile.tenant_id) throw new ManagementError("请使用当前租户的管理入口。", 403);
+    const { client_id, version, ...approval } = profile;
+    const { enabled, redirect_uris, browser_origins } = profile;
+    const body = { ...(platform ? approval : { enabled, redirect_uris, browser_origins }), expected_version: version };
+    const reply = await this.authenticated(profilePath(client_id, platform), platform ? "PUT" : "PATCH", body);
+    return loginProfileFrom(reply, client_id, profile.tenant_id);
+  }
+
   async listClients(filter: ClientFilter = {}, cursor?: string, sortOrder: SortOrder = "desc"): Promise<AdminPage<ManagedClient>> {
     this.requirePlatform();
     const query = new URLSearchParams({ limit: "50", ...(cursor ? { cursor } : {}) });
     if (filter.client_type !== undefined) {
-      if (!["public_desktop", "confidential_web"].includes(filter.client_type)) throw new ManagementError("请选择有效客户端类型。", 400);
+      if (!["public_desktop", "confidential_web", "profile_public", "profile_confidential"].includes(filter.client_type)) throw new ManagementError("请选择有效客户端类型。", 400);
       query.set("client_type", filter.client_type);
     }
     if (filter.pkce_required !== undefined) {
@@ -863,8 +1287,9 @@ export class ManagementClient {
     if (typeof input.client_name !== "string" || !input.client_name.trim() || bytes(input.client_name) > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(input.client_name) ||
         !Array.isArray(input.redirect_uris) || !input.redirect_uris.length || input.redirect_uris.length > 32 ||
         input.redirect_uris.some(u => typeof u !== "string" || !u.trim() || bytes(u) > 2048 || /[\u0000-\u001f\u007f-\u009f]/.test(u)) ||
-        !["public_desktop", "confidential_web"].includes(input.client_type) || typeof input.pkce_required !== "boolean" ||
-        (input.client_type === "public_desktop" && (!input.pkce_required || input.client_secret !== undefined)) ||
+        !["public_desktop", "confidential_web", "profile_public", "profile_confidential"].includes(input.client_type) || typeof input.pkce_required !== "boolean" ||
+        (["public_desktop","profile_public"].includes(input.client_type) && (!input.pkce_required || input.client_secret !== undefined)) ||
+        (input.client_type === "profile_confidential" && !input.pkce_required) ||
         (input.client_secret !== undefined && (typeof input.client_secret !== "string" || !input.client_secret.trim() || bytes(input.client_secret) > 4096))) {
       throw new ManagementError("请核对名称、回调地址、PKCE 和密钥；公开客户端必须启用 PKCE 且不能设置密钥。", 400);
     }
@@ -1344,11 +1769,26 @@ export class ManagementClient {
   }
 
   async verifySession() {
-    const s = sessionFrom(await this.authenticated("/auth/session"));
+    const response = object(await this.authenticated("/auth/session"));
+    const s = sessionFrom(response);
     const current = this.credentials?.session;
     if (!current || s.account_id !== current.account_id || s.tenant_id !== current.tenant_id || s.session_id !== current.session_id) {
       this.clear();
       throw invalidResponse();
+    }
+    if (response.account_name !== undefined && (typeof response.account_name !== "string" || !response.account_name.trim())) throw invalidResponse();
+    const accountName = typeof response.account_name === "string" ? response.account_name.trim() : undefined;
+    const workspace = response.tenant_workspace === undefined ? undefined : object(response.tenant_workspace);
+    if (workspace && (typeof workspace.tenant_name !== "string" || !workspace.tenant_name.trim() ||
+        typeof workspace.can_switch_tenant !== "boolean")) throw invalidResponse();
+    const tenantWorkspace = workspace && {
+      tenantName: workspace.tenant_name as string,
+      canSwitchTenant: workspace.can_switch_tenant === true,
+    };
+    if (accountName !== this.state.accountName || tenantWorkspace?.tenantName !== this.state.tenantWorkspace?.tenantName ||
+        tenantWorkspace?.canSwitchTenant !== this.state.tenantWorkspace?.canSwitchTenant) {
+      this.state = { ...this.state, tenantWorkspace, accountName };
+      this.publish();
     }
   }
 
@@ -1369,11 +1809,10 @@ export class ManagementClient {
     this.publish();
   }
 
-  private async withSelection(path: string, body?: unknown) {
-    const selection = this.selection;
+  private async withSelection(path: string, body?: unknown, selection = this.selection) {
     if (!selection) throw new ManagementError("请重新登录以选择租户。");
     if (selection.expiresAt <= Date.now()) {
-      this.cancelSelection();
+      if (selection === this.selection) this.cancelSelection();
       throw new ManagementError("租户选择已过期，请重新操作。");
     }
     const revision = this.revision;
@@ -1382,13 +1821,17 @@ export class ManagementClient {
       this.current(revision);
       return result;
     } catch (error) {
-      if (revision === this.revision && error instanceof ManagementError && error.status === 401) this.cancelSelection();
+      if (selection === this.selection && revision === this.revision && error instanceof ManagementError && error.status === 401) this.cancelSelection();
       throw error;
     }
   }
 
   async listTenants(cursor?: string): Promise<TenantPage> {
-    const value = object(await this.withSelection(`/tenant-selection/tenants?${new URLSearchParams({ limit: "50", ...(cursor ? { cursor } : {}) })}`));
+    return this.readTenantPage(cursor, this.selection);
+  }
+
+  private async readTenantPage(cursor: string | undefined, selection: typeof this.selection): Promise<TenantPage> {
+    const value = object(await this.withSelection(`/tenant-selection/tenants?${new URLSearchParams({ limit: "50", ...(cursor ? { cursor } : {}) })}`, undefined, selection));
     if (!Array.isArray(value.tenants) || typeof value.has_more !== "boolean" ||
         (value.has_more && (typeof value.next_cursor !== "string" || !value.next_cursor))) throw invalidResponse();
     for (const item of value.tenants) {
@@ -1401,8 +1844,11 @@ export class ManagementClient {
   }
 
   async selectTenant(tenantId: string) {
+    return this.completeSelection(tenantId, this.selection);
+  }
+
+  private async completeSelection(tenantId: string, selection: typeof this.selection) {
     if (this.isCookieMode()) {
-      const selection = this.selection;
       if (!selection || selection.expiresAt <= Date.now()) throw new ManagementError("请重新登录以选择租户。", 401);
       const revision = this.revision;
       const original = this.credentials?.session;
@@ -1419,15 +1865,44 @@ export class ManagementClient {
       });
       return;
     }
-    const result = await this.withSelection("/tenant-selection/complete", { tenant_id: tenantId });
+    const result = await this.withSelection("/tenant-selection/complete", { tenant_id: tenantId }, selection);
     const session = sessionFrom(object(result).session);
     if (session.tenant_id !== tenantId || (this.credentials && session.account_id !== this.credentials.session.account_id)) {
-      this.cancelSelection();
+      if (selection === this.selection) this.cancelSelection();
       throw invalidResponse();
     }
     this.accept(result, false);
     this.revision++;
     this.refreshing = undefined;
+  }
+
+  private async switchTicket() {
+    if (!this.canChoose()) throw new ManagementError("此入口不支持切换租户。");
+    return selectionTicketFrom(await this.authenticated("/auth/me/tenant-selection", "POST"));
+  }
+
+  async listSwitchTenants() {
+    const revision = this.revision;
+    const ticket = await this.switchTicket();
+    const tenants: Tenant[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      this.current(revision);
+      const page = await this.readTenantPage(cursor, ticket);
+      tenants.push(...page.tenants.filter(row => row.status === "active" && row.membership_status === "active"));
+      cursor = page.has_more ? page.next_cursor : undefined;
+      if (cursor && seen.has(cursor)) throw invalidResponse();
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return tenants;
+  }
+
+  async switchToTenant(tenantId: string) {
+    const revision = this.revision;
+    const ticket = await this.switchTicket();
+    this.current(revision);
+    await this.completeSelection(tenantId, ticket);
   }
 
   async logout() {

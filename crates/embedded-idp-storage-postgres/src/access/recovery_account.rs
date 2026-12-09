@@ -21,7 +21,25 @@ pub(super) fn lock_recovery_account(
         )
         .map_err(access_db_error)?;
     }
-    let row = tx.query_opt(&format!("select email,status,security_credential_version from {s}.accounts where id=$1 for update"), &[&id]).map_err(access_db_error)?;
+    let module_version: String = tx
+        .query_one(
+            &format!("select module_version from {s}.access_state where singleton"),
+            &[],
+        )
+        .map_err(access_db_error)?
+        .get(0);
+    let v4 = module_version == super::ACCESS_V4_SCHEMA_VERSION;
+    let columns = if v4 {
+        "email,status,security_credential_version,account_kind,email_verified_at_epoch,authentication_frozen"
+    } else {
+        "email,status,security_credential_version,'personal'::text as account_kind,null::bigint as email_verified_at_epoch,false as authentication_frozen"
+    };
+    let row = tx
+        .query_opt(
+            &format!("select {columns} from {s}.accounts where id=$1 for update"),
+            &[&id],
+        )
+        .map_err(access_db_error)?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -30,13 +48,28 @@ pub(super) fn lock_recovery_account(
         return Err(invalid());
     }
     let member: bool = tx.query_one(&format!("select exists(select 1 from {s}.access_memberships m join {s}.access_tenants t on t.id=m.tenant_id where m.account_id=$1 and m.status='active' and t.status='active')"), &[&id]).map_err(access_db_error)?.get(0);
+    let requires_verified_email = v4 && mode == TenancyMode::Enabled;
+    let owner = requires_verified_email
+        && tx
+            .query_one(
+                &format!(
+                    "select exists(select 1 from {s}.tenant_governance where owner_account_id=$1)"
+                ),
+                &[&id],
+            )
+            .map_err(access_db_error)?
+            .get::<_, bool>(0);
     Ok(Some(RecoveryAccountSnapshot {
         account_id: id,
         email: SecretString::new(row.get::<_, String>(0)),
         credential_version: version as u64,
-        active: row.get::<_, String>(1) == "active",
+        active: row.get::<_, String>(1) == "active" && !row.get::<_, bool>(5),
         has_active_membership: member,
-        has_effective_security_admin: effective_security_admin(tx, s, mode, id, &tenants)?,
+        has_effective_security_admin: owner || effective_security_admin(tx, s, mode, id, &tenants)?,
+        account_kind: row.get(3),
+        email_verified: row.get::<_, Option<i64>>(4).is_some(),
+        personal_without_membership: requires_verified_email && !member,
+        requires_verified_email,
     }))
 }
 fn effective_security_admin(

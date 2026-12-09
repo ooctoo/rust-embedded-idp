@@ -1,5 +1,6 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Card, Drawer, Form, Input, Space, Table, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Form, Grid, Input, Space, Table, Typography } from "antd";
 import { ManagementClient, ManagementError, type Account, type Member } from "./client";
 import { useCursorPage } from "./pagination";
 import { accountStatus, memberStatus, BindingDrawer, MembershipEditor } from "./member-editors";
@@ -68,6 +69,18 @@ function MemberTable({ client, tenant, email }: { client: ManagementClient; tena
     setSubject(undefined); setRelationship(undefined); setAdministrator(undefined); setBinding(false); setSecurity(undefined); setCreating(false); result.reload();
     requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : refreshButton.current)?.focus());
   };
+  const compact = Grid.useBreakpoint().md === false;
+  const identity = (member: Member) => <div className="management-member-identity">
+    <strong>{member.display_name || member.email}</strong>
+    {member.display_name && member.display_name !== member.email && <span>{member.email}</span>}
+    <code>{member.account_id}</code>
+  </div>;
+  const actions = (member: Member) => <Space wrap>
+    <Button type="link" size="small" onClick={event => { trigger.current = event.currentTarget; setSubject(member); }} aria-label={`查看成员角色 ${member.email}`}>角色分配</Button>
+    {state.session!.tenant_id === "0" && <Button type="link" size="small" onClick={event => { trigger.current = event.currentTarget; setAdministrator(member.account_id); }} aria-label={`管理管理员授权 ${member.email}`}>管理员授权</Button>}
+    {state.session!.tenant_id === "0" && <Button type="link" size="small" onClick={event => { trigger.current = event.currentTarget; setSecurity(member.account_id); }} aria-label={`管理账号安全 ${member.email}`}>账号安全</Button>}
+    {enabled && <Button type="link" size="small" onClick={event => { trigger.current = event.currentTarget; setRelationship(member.account_id); }} aria-label={`管理成员关系 ${member.email}`}>成员关系</Button>}
+  </Space>;
   return <>
     {notice && <Alert type="success" role="status" showIcon message={notice} />}
     <Space wrap className="management-filter"><Button ref={refreshButton} disabled={result.loading} onClick={result.reload}>刷新成员</Button>
@@ -75,16 +88,19 @@ function MemberTable({ client, tenant, email }: { client: ManagementClient; tena
       {platform && <Button onClick={event => { trigger.current = event.currentTarget; setBinding(true); }}>绑定已有用户</Button>}
     </Space>
     <ReadState loading={result.loading} error={result.error} status={result.errorStatus} retry={result.reload} saved={!!notice} empty={!result.page?.items.length} emptyText={email ? "没有匹配此邮箱筛选的成员。" : "此域暂无成员。"}>
-      <Table<Member> rowKey="account_id" dataSource={result.page?.items} pagination={false} scroll={{ x: 760 }} columns={[
-        { title: "成员", render: (_, member) => <>{member.display_name || member.email}<br /><Typography.Text type="secondary">{member.email}</Typography.Text><br /><Typography.Text code>{member.account_id}</Typography.Text></> },
-        { title: "全局账号状态", render: (_, member) => accountStatus[member.status] },
-        { title: "本域成员关系", render: (_, member) => memberStatus[member.membership.status] },
-        { title: "操作", render: (_, member) => <Space wrap>
-          <Button onClick={event => { trigger.current = event.currentTarget; setSubject(member); }} aria-label={`查看成员角色 ${member.email}`}>角色分配</Button>
-          {state.session!.tenant_id === "0" && <Button onClick={event => { trigger.current = event.currentTarget; setAdministrator(member.account_id); }} aria-label={`管理管理员授权 ${member.email}`}>管理员授权</Button>}
-          {state.session!.tenant_id === "0" && <Button onClick={event => { trigger.current = event.currentTarget; setSecurity(member.account_id); }} aria-label={`管理账号安全 ${member.email}`}>账号安全</Button>}
-          {enabled && <Button onClick={event => { trigger.current = event.currentTarget; setRelationship(member.account_id); }} aria-label={`管理成员关系 ${member.email}`}>成员关系</Button>}
-        </Space> },
+      <Table<Member> rowKey="account_id" dataSource={result.page?.items} pagination={false}
+        scroll={compact ? undefined : { x: 760 }} columns={compact ? [
+          { title: "成员", render: (_, member) => <div className="management-member-summary">
+            {identity(member)}
+            <Space wrap size={[16, 4]}><span>账号：<ManagementStatus state={member.status}>{accountStatus[member.status]}</ManagementStatus></span>
+              <span>成员关系：<ManagementStatus state={member.membership.status}>{memberStatus[member.membership.status]}</ManagementStatus></span></Space>
+            {actions(member)}
+          </div> },
+        ] : [
+          { title: "成员", render: (_, member) => identity(member) },
+          { title: "全局账号状态", render: (_, member) => <ManagementStatus state={member.status}>{accountStatus[member.status]}</ManagementStatus> },
+          { title: "本域成员关系", render: (_, member) => <ManagementStatus state={member.membership.status}>{memberStatus[member.membership.status]}</ManagementStatus> },
+          { title: "操作", render: (_, member) => actions(member) },
       ]} />
     </ReadState>{result.controls}
     {subject && <BindingDrawer key={`${tenant}:${subject.account_id}`} client={client} tenant={tenant} subject={subject} close={close} />}
@@ -99,8 +115,7 @@ function MemberTable({ client, tenant, email }: { client: ManagementClient; tena
 export function MemberRoles({ client, tenant }: { client: ManagementClient; tenant: string }) {
   const [query, setQuery] = useState({ email: "", revision: 0 });
   const [form] = Form.useForm(); const id = useId();
-  return <Card title="成员管理" className="management-card management-workflow-page">
-    <Typography.Paragraph type="secondary">管理目标：{tenant}。账号状态与本域成员关系分别显示；权限、角色和资源范围由各自业务标识限定。</Typography.Paragraph>
+  return <Card className="management-card management-workflow-page">
     <Form name={`member-search-${id}`} form={form} layout="inline" className="management-filter" onFinish={(values: { email?: string }) => setQuery(value => ({ email: values.email?.trim() ?? "", revision: value.revision + 1 }))}>
       <Form.Item name="email" label="邮箱"><Input allowClear maxLength={320} /></Form.Item><Space wrap><Button htmlType="submit">查询</Button><Button onClick={() => { form.resetFields(); setQuery(value => ({ email: "", revision: value.revision + 1 })); }}>重置筛选</Button></Space>
     </Form>

@@ -66,6 +66,37 @@ fn logged_in(service: &Management) -> TenantLoginSession {
     session
 }
 
+fn grant_management_access(db: &Db, account_id: &str) {
+    let subject = Uuid::parse_str(account_id).unwrap();
+    let s = db.schema();
+    let mut client = db.adapter.connect().unwrap();
+    let mut tx = client.transaction().unwrap();
+    for tenant in ["t1", "t2"] {
+        let role = Uuid::now_v7();
+        tx.execute(
+            &format!("insert into {s}.access_permissions(tenant_id,business_id,resource_type,action,category,description,enabled) values($1,'idp','idp.tenant','members.manage','tenant','Management tenant fixture',true)"),
+            &[&tenant],
+        )
+        .unwrap();
+        tx.execute(
+            &format!("insert into {s}.access_roles(tenant_id,business_id,id,key,name,status,kind,created_at_epoch) values($1,'idp',$2,'idp_tenant_security_admin','Tenant administrator','active','tenant_security_admin',100)"),
+            &[&tenant, &role],
+        )
+        .unwrap();
+        tx.execute(
+            &format!("insert into {s}.access_role_permissions(tenant_id,business_id,role_id,resource_type,action) values($1,'idp',$2,'idp.tenant','members.manage')"),
+            &[&tenant, &role],
+        )
+        .unwrap();
+        tx.execute(
+            &format!("insert into {s}.access_role_bindings(id,tenant_id,business_id,account_id,role_id,scope_kind,resource_type,created_at_epoch,created_by) values($1,$2,'idp',$3,$4,'type','idp.tenant',100,$3)"),
+            &[&Uuid::now_v7(), &tenant, &subject, &role],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
 #[test]
 #[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
 fn management_login_enforces_persisted_purpose_live_authority_refresh_and_logout_in_both_modes() {
@@ -198,7 +229,7 @@ fn management_login_enforces_persisted_purpose_live_authority_refresh_and_logout
 #[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
 fn management_selection_is_separate_and_session_creation_is_atomic() {
     let db = Db::new(TenancyMode::Enabled);
-    prepare(&db);
+    let account_id = prepare(&db);
     let admin = management(&db, LoginTenantPolicy::ChooseAfterAuthentication);
     let ordinary = auth(
         &db,
@@ -210,6 +241,12 @@ fn management_selection_is_separate_and_session_creation_is_atomic() {
     let TenantLoginOutcome::SelectionRequired(a) = admin.login(password()).unwrap() else {
         panic!()
     };
+    assert!(admin
+        .list_tenants(a.ticket.clone(), AccessPageRequest::default())
+        .unwrap()
+        .items
+        .is_empty());
+    grant_management_access(&db, &account_id);
     let b = ticket(&ordinary);
     assert!(admin.select_tenant(b.ticket.clone(), "t1".into()).is_err());
     assert!(ordinary

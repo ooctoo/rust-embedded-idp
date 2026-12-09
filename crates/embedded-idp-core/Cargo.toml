@@ -13,3 +13,5 @@ base64ct = { version = "1", features = ["alloc"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v7"] }
+url = "2"
+psl = "=2.1.274"

@@ -15,7 +15,7 @@
 | --- | --- |
 | `web/management/shell.tsx` | 顶栏真实登录范围、当前会话详情/校验、目标栏、菜单、局部403/404、原页面分发；不把平台域0称为已获管理员角色 |
 | `navigation.ts`、`hash-navigation.ts` | 固定页面白名单、tenant ID一次解码/格式校验、默认工作区、浏览器历史及离页检查；不构造任意API路径 |
-| `app.tsx` | 会话验证完成后才挂工作区；沿用同一个ManagementClient及原Coordinator；真正Choose完成后进入新登录范围默认页，取消仍验证源会话 |
+| `app.tsx` | 会话验证完成后才挂工作区；沿用同一个ManagementClient及原Coordinator；Choose 切换后在新租户打开原功能页，源地址无效时进入工作台，取消仍验证源会话 |
 | `roles.tsx` | 仅移走原RoleWorkspace分发并导出原RoleTable；角色操作保持原接口和规则 |
 | `client.ts` | 增加非认证管理写操作的只读活动快照 `{pending, revision}`，从等待凭据/refresh前计数到响应处理结束，只用于离页保护；不保留正文、密码、token、请求头，不改变构造器、HTTP协议或刷新锁；精确dot-only租户读取复用原列表精确过滤 |
 | `sessions.tsx` | 原“按用户撤销会话”页内表单加草稿标记，与弹层共用离页检查；不改变撤销语义 |

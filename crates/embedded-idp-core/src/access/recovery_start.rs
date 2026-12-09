@@ -72,6 +72,21 @@ pub struct RecoveryAccountSnapshot {
     pub active: bool,
     pub has_active_membership: bool,
     pub has_effective_security_admin: bool,
+    pub account_kind: String,
+    pub email_verified: bool,
+    pub personal_without_membership: bool,
+    pub requires_verified_email: bool,
+}
+
+impl RecoveryAccountSnapshot {
+    pub fn permits_password_recovery(&self) -> bool {
+        self.active
+            && self.account_kind == "personal"
+            && !self.has_effective_security_admin
+            && (!self.requires_verified_email || self.email_verified)
+            && (self.has_active_membership
+                || (self.personal_without_membership && self.email_verified))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -228,11 +243,10 @@ where
                 }
                 let budget = next_budget(context.budget, subject, now)?;
 
-                let eligible = context.account.as_ref().is_some_and(|account| {
-                    account.active
-                        && account.has_active_membership
-                        && !account.has_effective_security_admin
-                });
+                let eligible = context
+                    .account
+                    .as_ref()
+                    .is_some_and(RecoveryAccountSnapshot::permits_password_recovery);
                 let account = context.account.as_ref().filter(|_| eligible);
 
                 let flow_id = self.next_id("recovery_flow")?;

@@ -55,6 +55,7 @@ impl TestCrypto {
         hash.update(key);
         hash.update(match purpose {
             SecurityDigestPurpose::RecoveryHandle => b"handle".as_slice(),
+            SecurityDigestPurpose::PersonalSession => b"personal-session".as_slice(),
             SecurityDigestPurpose::ReceiptSecret => b"receipt".as_slice(),
             SecurityDigestPurpose::Command => b"command".as_slice(),
             SecurityDigestPurpose::RecoveryCode => b"code".as_slice(),

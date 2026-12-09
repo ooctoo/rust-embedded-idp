@@ -394,7 +394,7 @@ fn management_http_login_authorizes_admin_actions_and_refresh_logout_revoke_live
 #[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
 fn management_http_selection_paginates_separately_and_tenant_identity_cannot_cross_domains() {
     let db = Db::new(TenancyMode::Enabled);
-    prepare(&db);
+    let account_id = prepare(&db);
     let router = app(&db, LoginTenantPolicy::ChooseAfterAuthentication);
     let ordinary = auth(
         &db,
@@ -413,6 +413,17 @@ fn management_http_selection_paginates_separately_and_tenant_identity_cannot_cro
     );
     let list = "/admin/auth/tenant-selection/tenants";
     let complete = "/admin/auth/tenant-selection/complete";
+    let (status, _, unprivileged_page) = send(
+        &router,
+        "GET",
+        &format!("{list}?limit=1"),
+        Some(&selection),
+        None,
+        Value::Null,
+    );
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unprivileged_page["tenants"], json!([]));
+    super::grant_management_access(&db, &account_id);
     let bad_ticket = format!("TenantSelection {}", ordinary_ticket.ticket.expose_secret());
     assert_eq!(
         send(

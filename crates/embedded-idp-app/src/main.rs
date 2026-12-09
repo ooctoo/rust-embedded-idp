@@ -12,6 +12,7 @@ mod composition_config;
 mod config;
 mod device_admission;
 mod email_sender;
+mod integration_mtls;
 mod management_client_preparation;
 mod oidc_dispatch;
 mod scan_cleanup;
@@ -20,6 +21,7 @@ mod scan_ui;
 mod security_email;
 mod security_preparation;
 mod security_runtime;
+mod v4_schema;
 
 use std::time::Duration;
 use tokio::runtime::Builder;
@@ -49,6 +51,46 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 return Ok(());
             }
+            "v4-schema" => return v4_schema::run(args.collect()).map_err(Into::into),
+            "integration-decisions-init" => {
+                let options: Vec<_> = args.collect();
+                if options == ["--help"] {
+                    println!("usage: integration-decisions-init --config <path>");
+                    return Ok(());
+                }
+                let [flag, path] = options.as_slice() else {
+                    return Err("usage: integration-decisions-init --config <path>".into());
+                };
+                if flag != "--config" || path.is_empty() {
+                    return Err("usage: integration-decisions-init --config <path>".into());
+                }
+                let config = AppConfig::for_preparation(std::path::Path::new(path))?;
+                let adapter =
+                    embedded_idp_storage_postgres::PostgresStorageAdapter::new(config.postgres)
+                        .map_err(|_| "invalid integration database configuration")?;
+                adapter.prepare_integration_decisions(config.tenancy_mode)
+                    .map_err(|_| "integration schema preparation failed; verify base schema, mode and database permissions")?;
+                if config
+                    .integration_decisions
+                    .as_ref()
+                    .is_some_and(|integration| integration.usage_enabled)
+                {
+                    adapter
+                        .prepare_integration_usage(config.tenancy_mode)
+                        .map_err(|_| "integration usage schema preparation failed")?;
+                }
+                if config
+                    .integration_decisions
+                    .as_ref()
+                    .is_some_and(|integration| integration.oauth.is_some())
+                {
+                    adapter
+                        .prepare_integration_oauth(config.tenancy_mode)
+                        .map_err(|_| "integration OAuth schema preparation failed")?;
+                }
+                println!("integration_decisions_v3 is ready");
+                return Ok(());
+            }
             "bootstrap-admin" => {
                 return administrator_init::run(args.collect()).map_err(Into::into)
             }
@@ -71,8 +113,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             "--help" if args.next().is_none() => {
                 println!(
-                    "Run with no arguments to start the reference host using legacy environment configuration.\nUse --config <path> for explicit JSON v1/v2 host configuration. SIGINT and SIGTERM trigger bounded HTTP and cleanup shutdown.\n{}\n{}\n{}",
-                    format!("{}\n{}", administrator_init::USAGE, management_client_preparation::USAGE),
+                    "Run with no arguments to start the reference host using legacy environment configuration.\nUse integration-decisions-init --config <path> to prepare the optional integration schema.\nUse --config <path> for explicit JSON v1/v2 host configuration. SIGINT and SIGTERM trigger bounded HTTP and cleanup shutdown.\n{}\n{}\n{}",
+                    format!("{}\n{}\n{}", administrator_init::USAGE, management_client_preparation::USAGE, v4_schema::USAGE),
                     security_preparation::USAGE,
                     "security-plan|security-apply|security-check"
                 );
@@ -83,6 +125,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         AppConfig::from_legacy(&EmbeddedIdpAppConfig::from_env()?)
     };
+    let mtls = config
+        .integration_decisions
+        .as_ref()
+        .and_then(|integration| integration.oauth.as_ref())
+        .and_then(|oauth| {
+            oauth
+                .mtls
+                .as_ref()
+                .map(|settings| integration_mtls::IntegrationMtlsListener::new(oauth, settings))
+        })
+        .transpose()?;
     let composition = build_composition(&config)?;
     let app = composition.router;
     // Keep the synchronous Postgres pool alive until outside the Tokio runtime.
@@ -128,6 +181,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         println!("tenancy mode: {:?}", config.tenancy_mode);
 
+        let tls_router = app.clone();
+        let tls_stop = stop_tx.clone();
+        let tls_status = stop_rx.clone();
+        let tls = async move {
+            if let Some(server) = mtls {
+                let result = server.serve(tls_router,tls_status).await;
+                if result.is_err() { let _ = tls_stop.send(true); }
+                result
+            } else { Ok(()) }
+        };
         let signal_stop = stop_tx.clone();
         let shutdown = async move {
             shutdown_signal().await;
@@ -166,7 +229,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 handle.shutdown().await;
             }
         };
-        let (server_result, (), ()) = tokio::join!(server_drain, cleanup_drain, security_drain);
+        let (server_result, (), (), tls_result) = tokio::join!(server_drain, cleanup_drain, security_drain, tls);
+        tls_result?;
         server_result?;
         Ok::<(), std::io::Error>(())
     });

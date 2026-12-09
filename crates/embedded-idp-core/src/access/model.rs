@@ -376,6 +376,8 @@ pub struct TenantRegistration {
     account: crate::Account,
     membership: TenantMembership,
     verification: crate::EmailVerificationCode,
+    fixed_entry: Option<String>,
+    username: Option<String>,
 }
 
 impl TenantRegistration {
@@ -408,9 +410,19 @@ impl TenantRegistration {
             account,
             membership,
             verification,
+            fixed_entry: None,
+            username: None,
         })
     }
 
+    pub fn with_signup_channel(mut self, entry: Option<String>, username: Option<String>) -> Self {
+        self.fixed_entry = entry;
+        self.username = username;
+        self
+    }
+    pub fn signup_channel(&self) -> (Option<&str>, Option<&str>) {
+        (self.fixed_entry.as_deref(), self.username.as_deref())
+    }
     pub fn account(&self) -> &crate::Account {
         &self.account
     }

@@ -43,7 +43,7 @@ function AuditDetailDrawer({ client, tenant, platformScope, auditId, close }: {
         <Descriptions.Item label="目标域">{domain(detail.target_domain, client.getSnapshot().capabilities?.tenancy_enabled)}</Descriptions.Item>
         <Descriptions.Item label="业务标识">{detail.target_business_id ?? "未区分业务"}</Descriptions.Item>
         <Descriptions.Item label="操作者"><Typography.Text copyable>{detail.actor_id}</Typography.Text></Descriptions.Item>
-        <Descriptions.Item label="操作者域">{domain(detail.actor_domain, client.getSnapshot().capabilities?.tenancy_enabled)}</Descriptions.Item>
+        <Descriptions.Item label="操作者域">{detail.actor_domain === null ? "个人账号" : domain(detail.actor_domain, client.getSnapshot().capabilities?.tenancy_enabled)}</Descriptions.Item>
         <Descriptions.Item label="会话">{detail.actor_session_id ? <Typography.Text copyable>{detail.actor_session_id}</Typography.Text> : "无"}</Descriptions.Item>
         <Descriptions.Item label="认证来源">{detail.authentication_source}</Descriptions.Item>
         <Descriptions.Item label="操作">{detail.operation}</Descriptions.Item>
@@ -80,7 +80,7 @@ function AuditTable({ client, tenant, platformScope, filter }: {
         { title: "操作者", dataIndex: "actor_id" },
         { title: "操作", dataIndex: "operation" },
         { title: "请求 ID", dataIndex: "request_id" },
-        { title: "查看", key: "detail", render: (_, record) => <Button aria-label={`查看审计记录 ${record.audit_id}`} onClick={event => { trigger.current = event.currentTarget; setSelected(record.audit_id); }}>详情</Button> },
+        { title: "查看", key: "detail", render: (_, record) => <Button type="link" size="small" aria-label={`查看审计记录 ${record.audit_id}`} onClick={event => { trigger.current = event.currentTarget; setSelected(record.audit_id); }}>详情</Button> },
       ]} />
     <div className="management-note"><Typography.Text type="secondary">每页最多 50 条记录，按服务端游标翻页。</Typography.Text></div>
     </ReadState>
@@ -95,9 +95,8 @@ export function AuditManagement({ client, tenant, platformScope = false }: { cli
   const [filterRevision, setFilterRevision] = useState(0);
   const [form] = Form.useForm();
   const formId = useId();
-  const scopeLabel = platformScope ? "平台" : client.getSnapshot().capabilities?.tenancy_enabled ? tenant : "当前系统";
-  return <Card title="审计记录" className="management-card management-workflow-page">
-    <Typography.Paragraph type="secondary">查看“{scopeLabel}”范围内的审计记录。记录时间以 UTC 显示；筛选时间按浏览器本地时区输入（{Intl.DateTimeFormat().resolvedOptions().timeZone}）。</Typography.Paragraph>
+  return <Card className="management-card management-workflow-page">
+    <Typography.Paragraph type="secondary">记录时间以 UTC 显示。筛选时请使用本地时间（{Intl.DateTimeFormat().resolvedOptions().timeZone}）。</Typography.Paragraph>
     <Form form={form} name={`audit-filter-${formId}`} layout="inline" className="management-filter"
       onFinish={(values: { business_id?: string; actor_id?: string; operation?: string; occurred_after?: string; occurred_before?: string }) => {
         const after = unix(values.occurred_after), before = unix(values.occurred_before);

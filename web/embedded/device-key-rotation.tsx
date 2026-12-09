@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSPrope
 import type { DeviceKeyRotationClient } from "./device-key-rotation-client";
 import type { IdentitySnapshot } from "./client";
 import styles from "./device-key-rotation.module.css";
+import status from "./device-status.module.css";
 
 type Language = "zh-CN" | "en-US";
 type Phase = "empty" | "prepared" | "rotate-unknown" | "active" | "abandoned";
@@ -111,7 +112,7 @@ export function DeviceKeyRotation({ client, language = "zh-CN", className, style
     {unavailable ? <p className={styles.alert} role="status">{copy.unavailable}</p> : <>
       <dl className={styles.fields} aria-label={copy.phase}>
         <dt>{copy.tenant}</dt><dd>{target.tenant_id}</dd><dt>{copy.client}</dt><dd>{target.client_id}</dd><dt>{copy.entry}</dt><dd>{target.entry_id}</dd><dt>{copy.device}</dt><dd>{target.device_id}</dd>
-        <dt>{copy.phase}</dt><dd><span className={styles.badge} role="status">{phases[phase] ?? phases.empty}</span></dd>
+        <dt>{copy.phase}</dt><dd><span className={status.label} data-state={phase} role="status">{phases[phase] ?? phases.empty}</span></dd>
         {snapshot.expected_key_id && <><dt>{copy.current}</dt><dd>{snapshot.expected_key_id}</dd></>}
         {snapshot.expected_key_version !== undefined && <><dt>{copy.expected}</dt><dd>{snapshot.expected_key_version}</dd></>}
         {snapshot.key_id && <><dt>{copy.candidate}</dt><dd>{snapshot.key_id}</dd></>}

@@ -1,8 +1,8 @@
 use std::time::{Duration, SystemTime};
 
 use super::{
-    AccessError, MembershipStatus, TenancyMode, Tenant, TenantMembership, TenantRegistration,
-    TenantRegistrationStore, TenantStatus,
+    AccessError, FixedSignupForm, MembershipStatus, TenancyMode, Tenant, TenantMembership,
+    TenantRegistration, TenantRegistrationStore, TenantStatus,
 };
 use crate::service::{
     contracts::is_valid_email,
@@ -113,6 +113,13 @@ pub trait TenantEmailVerificationTransaction {
         email: &str,
         code: &str,
     ) -> Result<Option<TenantEmailVerificationState>, StoreError>;
+    fn signup_still_eligible(
+        &mut self,
+        _account: &str,
+        _entry: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        Ok(true)
+    }
     /// Atomically consume this tenant's unconsumed code and change a pending
     /// account to active. Compare expected state; failure must roll back both.
     fn activate_verified_account(
@@ -125,10 +132,26 @@ pub trait TenantEmailVerificationTransaction {
 
 pub trait TenantRegistrationService: Send + Sync {
     fn tenancy_mode(&self) -> TenancyMode;
+    fn fixed_signup_form(
+        &self,
+        _tenant: &str,
+    ) -> Result<Option<FixedSignupForm>, TenantRegistrationError> {
+        Ok(None)
+    }
     fn register_account(
         &self,
         command: RegisterTenantAccountCommand,
     ) -> Result<TenantRegistrationResult, TenantRegistrationError>;
+    fn register_account_with_username(
+        &self,
+        command: RegisterTenantAccountCommand,
+        username: Option<String>,
+    ) -> Result<TenantRegistrationResult, TenantRegistrationError> {
+        if username.is_some() {
+            return Err(AccessError::InvalidInput("username").into());
+        }
+        self.register_account(command)
+    }
     fn verify_email(
         &self,
         command: VerifyTenantEmailCommand,
@@ -164,6 +187,7 @@ pub struct CoreTenantRegistrationService<S, K, I, V> {
     clock: K,
     ids: I,
     codes: V,
+    fixed_entry: Option<String>,
     password_work: crate::PasswordWorkBudget,
 }
 impl<S, K, I, V> CoreTenantRegistrationService<S, K, I, V> {
@@ -183,8 +207,13 @@ impl<S, K, I, V> CoreTenantRegistrationService<S, K, I, V> {
             clock,
             ids,
             codes,
+            fixed_entry: None,
             password_work: crate::PasswordWorkBudget::default(),
         })
+    }
+    pub fn with_fixed_signup_entry(mut self, entry: String) -> Self {
+        self.fixed_entry = Some(entry);
+        self
     }
     /// Share with every password entry in the embedding host.
     pub fn with_password_work_budget(mut self, budget: crate::PasswordWorkBudget) -> Self {
@@ -202,6 +231,13 @@ where
     pub fn register_account(
         &self,
         command: RegisterTenantAccountCommand,
+    ) -> Result<TenantRegistrationResult, TenantRegistrationError> {
+        self.register_account_with_username(command, None)
+    }
+    pub fn register_account_with_username(
+        &self,
+        command: RegisterTenantAccountCommand,
+        username: Option<String>,
     ) -> Result<TenantRegistrationResult, TenantRegistrationError> {
         self.mode.validate_business_tenant(&command.tenant_id)?;
         validate_email(&command.email)?;
@@ -244,7 +280,8 @@ where
                 created_at: now,
             },
             verification,
-        )?;
+        )?
+        .with_signup_channel(self.fixed_entry.clone(), username);
         self.store.create_registered_account(&registration)?;
         Ok(TenantRegistrationResult {
             tenant_id: command.tenant_id,
@@ -289,6 +326,9 @@ where
                 if code.expires_at <= now {
                     return Err(TenantRegistrationError::VerificationCodeExpired);
                 }
+                if !tx.signup_still_eligible(&code.account_id, self.fixed_entry.as_deref())? {
+                    return Err(TenantRegistrationError::RegistrationDisabled);
+                }
                 tx.activate_verified_account(&code.account_id, &code.id, now)?;
                 Ok(TenantEmailVerificationResult {
                     tenant_id: command.tenant_id.clone(),
@@ -316,6 +356,8 @@ where
                     || account.membership.subject_id != account.account_id
                     || account.email != command.email
                     || !account.pending_verification
+                    || !tx
+                        .signup_still_eligible(&account.account_id, self.fixed_entry.as_deref())?
                 {
                     return Ok(None);
                 }
@@ -359,11 +401,32 @@ where
     fn tenancy_mode(&self) -> TenancyMode {
         self.mode
     }
+    fn fixed_signup_form(
+        &self,
+        tenant: &str,
+    ) -> Result<Option<FixedSignupForm>, TenantRegistrationError> {
+        self.mode.validate_business_tenant(tenant)?;
+        match self
+            .fixed_entry
+            .as_deref()
+            .filter(|_| self.config.allow_local_registration)
+        {
+            Some(entry) => Ok(self.store.fixed_signup_form(tenant, entry)?),
+            None => Ok(None),
+        }
+    }
     fn register_account(
         &self,
         command: RegisterTenantAccountCommand,
     ) -> Result<TenantRegistrationResult, TenantRegistrationError> {
         self.register_account(command)
+    }
+    fn register_account_with_username(
+        &self,
+        command: RegisterTenantAccountCommand,
+        username: Option<String>,
+    ) -> Result<TenantRegistrationResult, TenantRegistrationError> {
+        self.register_account_with_username(command, username)
     }
     fn verify_email(
         &self,

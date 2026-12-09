@@ -3,7 +3,7 @@
   "info": {
     "title": "Device scan login HTTP contract",
     "description": "Independent 18-operation scan contract. Browser (8) and device (10) routers are mounted separately with host-selected prefixes. Scan modes are configured per entry; UI assets are not part of this JSON API contract.",
-    "version": "3.1.0"
+    "version": "4.0.0"
   },
   "servers": [
     {

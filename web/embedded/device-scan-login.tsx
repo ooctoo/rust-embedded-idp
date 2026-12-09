@@ -3,6 +3,7 @@ import type { DeviceScanClient } from "./device-scan-client";
 import { validScanCode } from "./scan-login-protocol";
 import { ScanSourceEntry } from "./scan-source-entry";
 import styles from "./device-scan-login.module.css";
+import status from "./device-status.module.css";
 
 type Language = "zh-CN" | "en-US";
 type Phase = "empty" | "origin-unknown" | "waiting" | "exchange-unknown" | "pending" | "ack-unknown" | "active" | "closing" | "closed";
@@ -149,7 +150,7 @@ export function DeviceScanLogin({ client, renderer, language = "zh-CN", classNam
       <dl className={styles.fields}>
         <dt>{copy.target}</dt><dd>{target.audience || "—"}</dd><dt>{copy.tenant}</dt><dd>{target.tenant_id || "—"}</dd>
         <dt>{copy.client}</dt><dd>{target.client_id || "—"}</dd><dt>{copy.entry}</dt><dd>{target.entry_id || "—"}</dd>
-        <dt>{copy.device}</dt><dd>{target.device_id || "—"}</dd><dt>{copy.phase}</dt><dd><span className={styles.badge}>{phaseText}</span></dd>
+        <dt>{copy.device}</dt><dd>{target.device_id || "—"}</dd><dt>{copy.phase}</dt><dd><span className={status.label} data-state={phase}>{phaseText}</span></dd>
         {direction && <><dt>{copy.mode}</dt><dd>{direction}</dd></>}
       </dl>
       {progress && <div className={styles.detail}>{serverState && <p>{serverState}</p>}{progress.expires_at_unix_secs && <p>{language === "zh-CN" ? "授权过期时间" : "Authorization expires"}: {date(progress.expires_at_unix_secs, language)}</p>}{progress.delivery_state === "recoverable" && <p>{language === "zh-CN" ? "交付可恢复" : "Delivery is recoverable"}</p>}</div>}

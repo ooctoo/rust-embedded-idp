@@ -17,6 +17,7 @@ struct D {
     accounts: BTreeMap<String, TenantLoginIdentity>,
     tenants: BTreeMap<String, Tenant>,
     members: Vec<TenantMembership>,
+    managed_tenants: Vec<String>,
     clients: Vec<String>,
     sessions: Vec<TenantSession>,
     refreshes: Vec<TenantRefreshRecord>,
@@ -24,6 +25,7 @@ struct D {
     selections: Vec<TenantSelectionRecord>,
     fail_insert: bool,
     confidential_client: bool,
+    oidc_profile: Option<OidcLoginProfile>,
     proof_devices: Vec<TenantProofDevice>,
     registrations: Vec<TenantDeviceRegistration>,
     proof_keys: Vec<TenantProofKey>,
@@ -350,6 +352,7 @@ fn seed() -> S {
     a.insert(
         "a".into(),
         TenantLoginIdentity {
+            credentials_version: 1,
             id: "a".into(),
             password_hash: SecretString::new(hash_password("password1").unwrap()),
             active: true,
@@ -374,6 +377,7 @@ fn seed() -> S {
         accounts: a,
         tenants,
         members,
+        managed_tenants: vec!["t1".into(), "t2".into()],
         clients: vec!["web".into()],
         sessions: vec![],
         refreshes: vec![],
@@ -381,6 +385,7 @@ fn seed() -> S {
         selections: vec![],
         fail_insert: false,
         confidential_client: false,
+        oidc_profile: None,
         proof_devices: vec![],
         registrations: vec![],
         proof_keys: vec![],
@@ -469,6 +474,14 @@ impl TenantAuthStore for S {
     }
 }
 impl TenantAuthTransaction for T<'_> {
+    fn management_account_profile(
+        &mut self,
+        tenant: &str,
+        account: &str,
+    ) -> Result<Option<TenantUserProfile>, StoreError> {
+        self.user_profile(tenant, account)
+    }
+
     fn lock_tenants(&mut self, _: &[String]) -> Result<(), StoreError> {
         Ok(())
     }
@@ -526,9 +539,17 @@ impl TenantAuthTransaction for T<'_> {
             .ok_or(StoreError::NotFound("selection"))
             .map(|x| x.consumed_at = Some(n))
     }
+    fn has_tenant_management_grant(
+        &mut self,
+        tenant: &str,
+        account: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(account == "a" && self.d.managed_tenants.iter().any(|id| id == tenant))
+    }
     fn list_tenants(
         &mut self,
         a: &str,
+        purpose: AccessTokenPurpose,
         _: &AccessPageRequest,
     ) -> Result<Vec<SubjectTenant>, StoreError> {
         Ok(self
@@ -536,7 +557,17 @@ impl TenantAuthTransaction for T<'_> {
             .members
             .iter()
             .filter(|m| {
-                m.subject_id == a && m.status != MembershipStatus::Removed && m.tenant_id != "0"
+                m.subject_id == a
+                    && m.status != MembershipStatus::Removed
+                    && m.tenant_id != "0"
+                    && (purpose != AccessTokenPurpose::Management
+                        || (self.d.managed_tenants.contains(&m.tenant_id)
+                            && m.status == MembershipStatus::Active
+                            && self
+                                .d
+                                .tenants
+                                .get(&m.tenant_id)
+                                .is_some_and(|t| t.status == TenantStatus::Active)))
             })
             .filter_map(|m| {
                 self.d

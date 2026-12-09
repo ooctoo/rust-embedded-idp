@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Button, ConfigProvider, Dropdown, Select } from "antd";
 import { createRoot } from "react-dom/client";
 import { ManagementClient, TenantMemberDirectory, TenantMemberActions } from "@embedded-idp/react/admin";
 import "@embedded-idp/react/admin/style.css";
@@ -43,12 +44,21 @@ function Example() {
     try { await action(); } catch { setError("管理请求未成功，请重试。"); }
   }
   const session = state.session;
+  useEffect(() => {
+    if (session && !state.selecting) void run(() => client.verifySession());
+  }, [session?.session_id, state.selecting]);
   const chosen = choice && session?.tenant_id === tenant && choice.session === session?.session_id &&
     choice.tenant === tenant ? choice.account : undefined;
   const activeDetail = detail && !state.selecting && !state.sessionChanged && session?.tenant_id === tenant &&
     detail.session === session?.session_id && detail.tenant === tenant ? detail.account : undefined;
   return <main style={{ maxWidth: 920, margin: "20px auto", padding: "0 12px" }}>
-    <h1>宿主的租户成员页</h1>
+    <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+      <h1>租户成员</h1>
+      {session && <Dropdown trigger={["click"]} menu={{items: [{key: "logout", label: "退出管理"}],
+        onClick: () => {setChoice(undefined); setDetail(undefined); void run(() => client.logout());}}}>
+        <Button aria-haspopup="menu" aria-label={`账号菜单，${state.accountName || "我的账号"}`}>{state.accountName || "我的账号"} <span aria-hidden="true">▾</span></Button>
+      </Dropdown>}
+    </header>
     {error && <p role="alert">{error}</p>}
     {!session && !state.selecting && <form onSubmit={event => {
       event.preventDefault();
@@ -62,11 +72,9 @@ function Example() {
       <button disabled={restoring}>管理登录</button>
     </form>}
     {state.selecting && products.map(id => <button key={id} onClick={() => void run(() => client.selectTenant(id))}>进入 {id}</button>)}
-    {session && <button onClick={() => { setChoice(undefined); setDetail(undefined); void run(() => client.logout()); }}>退出管理</button>}
     <label htmlFor="demo-target">宿主目标租户</label>
-    <select id="demo-target" value={tenant} onChange={event => { setChoice(undefined); setDetail(undefined); setTenant(event.target.value); }}>
-      {products.map(id => <option key={id}>{id}</option>)}
-    </select>
+    <Select id="demo-target" virtual={false} value={tenant} options={products.map(value => ({value, label: value}))}
+      onChange={value => {setChoice(undefined); setDetail(undefined); setTenant(value);}} />
     <TenantMemberDirectory client={client} tenant={tenant} refreshKey={refreshKey} renderMemberActions={member => <>
       <button aria-label={"选择 " + member.email} onClick={() => setChoice({
         tenant, session: session?.session_id, account: member.account_id,
@@ -83,4 +91,4 @@ function Example() {
   </main>;
 }
 
-createRoot(document.getElementById("demo")).render(<Example />);
+createRoot(document.getElementById("demo")).render(<ConfigProvider theme={{token: {colorPrimary: "#405b83", colorText: "#23344d", colorPrimaryBg: "#e8edf5"}}}><Example /></ConfigProvider>);

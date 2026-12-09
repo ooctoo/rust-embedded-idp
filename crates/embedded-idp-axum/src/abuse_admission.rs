@@ -38,7 +38,9 @@ async fn admit(
     request: Request,
     next: Next,
 ) -> Response {
-    if !is_write_method(request.method()) {
+    let hosted_start =
+        request.method() == Method::GET && request.uri().path().ends_with("/auth/hosted/authorize");
+    if !is_write_method(request.method()) && !hosted_start {
         return next.run(request).await;
     }
 
@@ -75,8 +77,17 @@ async fn admit(
             Ok(Ok(bytes)) => bytes,
         };
 
-    if let Ok(credential) = serde_json::from_slice::<AccountCredential>(&bytes) {
-        if let Err(rejection) = admission.admit_account(&credential.email) {
+    let identifier = if parts.uri.path().ends_with("/auth/hosted/login") {
+        form_urlencoded::parse(&bytes)
+            .find(|(key, _)| key == "identifier")
+            .map(|(_, value)| value.into_owned())
+    } else {
+        serde_json::from_slice::<AccountCredential>(&bytes)
+            .ok()
+            .map(|c| c.email)
+    };
+    if let Some(identifier) = identifier {
+        if let Err(rejection) = admission.admit_account(&identifier) {
             return rejection_response(rejection);
         }
     }
@@ -106,6 +117,10 @@ fn is_write_method(method: &Method) -> bool {
 fn uses_account_budget(path: &str) -> bool {
     let mut parts = path.rsplit('/').filter(|part| !part.is_empty());
     let last = parts.next().unwrap_or_default();
+    if path.contains("/auth/personal/") {
+        return matches!(last, "registrations" | "resend" | "login" | "verify")
+            || last == "start" && path.contains("/recovery/");
+    }
     match last {
         "login" | "register" | "verify-email" | "resend-verification" => true,
         "start" | "verify" => parts.next() == Some("password-recovery"),
@@ -194,6 +209,20 @@ fn error_response(status: StatusCode, code: &'static str, message: &'static str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_registration_and_verification_routes_use_account_budget() {
+        for path in [
+            "/auth/personal/registrations",
+            "/auth/personal/registrations/resend",
+            "/auth/personal/registrations/verify",
+            "/auth/personal/login",
+            "/auth/personal/recovery/start",
+        ] {
+            assert!(uses_account_budget(path), "{path}");
+        }
+        assert!(!uses_account_budget("/auth/personal/logout"));
+    }
     use axum::{
         body::{to_bytes, Bytes},
         routing::{get, post},

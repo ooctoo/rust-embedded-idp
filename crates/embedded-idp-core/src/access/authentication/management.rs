@@ -1,5 +1,16 @@
 use super::*;
 
+pub struct ManagementSessionInfo {
+    pub actor: AccessActor,
+    pub account_name: Option<String>,
+    pub tenant_workspace: Option<ManagementTenantWorkspace>,
+}
+
+pub struct ManagementTenantWorkspace {
+    pub tenant_name: String,
+    pub can_switch_tenant: bool,
+}
+
 /// Independently mounted management entry. Hosts supply a dedicated token
 /// issuer/validator with management purpose and audience, plus a trusted client
 /// and login policy. This service is deliberately not a TenantAuthenticationService.
@@ -21,6 +32,16 @@ pub trait ManagementAuthenticationService: Send + Sync {
         token: SecretString,
         request_id: String,
     ) -> Result<AccessAdminContext, TenantAuthError>;
+    /// Verify the management session and return display information when available.
+    fn session_info(&self, token: SecretString) -> Result<ManagementSessionInfo, TenantAuthError> {
+        Ok(ManagementSessionInfo {
+            actor: self
+                .authenticate(token, crate::UuidV7IdGenerator.next_id("request"))?
+                .actor,
+            account_name: None,
+            tenant_workspace: None,
+        })
+    }
     fn begin_switch(&self, token: SecretString) -> Result<TenantSelectionTicket, TenantAuthError>;
     fn rotate_refresh(&self, token: SecretString) -> Result<TenantRefreshOutcome, TenantAuthError>;
     fn logout(&self, token: SecretString) -> Result<(), TenantAuthError>;
@@ -123,6 +144,59 @@ where
             actor: self.auth.authenticate(token)?,
             authentication_source: "management_access".into(),
             request_id,
+        })
+    }
+    fn session_info(&self, token: SecretString) -> Result<ManagementSessionInfo, TenantAuthError> {
+        let token = self.auth.validate_token(&token)?;
+        self.auth.store.auth_transaction(self.auth.mode, |tx| {
+            let (actor, session) = self.auth.locked_token_session(tx, &token)?;
+            let tenant_workspace = if actor.tenant_id == SYSTEM_TENANT_ID {
+                None
+            } else {
+                let tenant = tx
+                    .tenant(&actor.tenant_id)?
+                    .ok_or(TenantAuthError::InvalidSession)?;
+                let can_switch_tenant = if self.auth.require_choose().is_ok()
+                    && self.auth.require_switch_lifetime(&session).is_ok()
+                    && tx.client_allows_tenant_selection(&self.auth.entry.client_id)?
+                {
+                    let page = self.auth.read_selection_tenants(
+                        tx,
+                        &actor.subject_id,
+                        AccessPageRequest {
+                            limit: 1,
+                            ..Default::default()
+                        },
+                    )?;
+                    page.has_more
+                        || page
+                            .items
+                            .iter()
+                            .any(|row| row.tenant.id != actor.tenant_id)
+                } else {
+                    false
+                };
+                Some(ManagementTenantWorkspace {
+                    tenant_name: tenant.name,
+                    can_switch_tenant,
+                })
+            };
+            let account_name =
+                match tx.management_account_profile(&actor.tenant_id, &actor.subject_id)? {
+                    None => None,
+                    Some(profile) if profile.subject_account_id == actor.subject_id => Some(
+                        profile
+                            .display_name
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or(profile.email),
+                    ),
+                    Some(_) => return Err(AccessError::InvalidStoreResponse.into()),
+                };
+            Ok(ManagementSessionInfo {
+                actor,
+                account_name,
+                tenant_workspace,
+            })
         })
     }
     fn begin_switch(&self, token: SecretString) -> Result<TenantSelectionTicket, TenantAuthError> {

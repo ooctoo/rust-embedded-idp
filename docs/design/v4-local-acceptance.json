@@ -1,0 +1,212 @@
+{
+  "version": "4.0.0",
+  "sourceCommit": "ec132cfd6abca50e7e281bb074ddf5c0dca2c09a",
+  "workingTreeDirty": true,
+  "referenceHostSha256": "231f5d17bce61e82eb82e2cdd3be8ba5360cec8aab6e046c7ba9ef1bcfdb1644",
+  "system": "Darwin",
+  "postgresVersion": "18.6 (Debian 18.6-1.pgdg13+2)",
+  "localPostgresContainer": "pg",
+  "rustWorkspacePassed": 770,
+  "webTestsPassed": 236,
+  "embeddedPackagePassed": 12,
+  "browser": {
+    "chromium": "156.0.8078.4",
+    "playwright": "1.64.1",
+    "checks": [
+      "verified_personal_account_without_membership",
+      "create_tenant_as_unique_owner",
+      "owner_leave_protected",
+      "tenant_management_login",
+      "configure_registration",
+      "join_with_verified_email_and_required_alias",
+      "leave_and_rejoin_without_old_privileges",
+      "hosted_spa",
+      "hosted_bff",
+      "bff_same_session_report_403_200_403",
+      "hosted_cancel",
+      "two_hosted_browser_tabs_complete_independently",
+      "freeze_and_unfreeze_preserve_revocation",
+      "personal_recovery_after_leaving_last_tenant",
+      "platform_approval_and_immediate_callback_revocation",
+      "stale_tenant_edit_conflicts",
+      "delegated_callback_narrowing_disable_and_restore",
+      "mobile_web_login_with_tenant_username",
+      "owner_joins_another_tenant_as_ordinary_member",
+      "fixed_entry_registration",
+      "transfer_and_archive_as_new_owner",
+      "private_brand_draft_logo_preview",
+      "tenant_brand_publication_and_authorization",
+      "platform_branding_conflict_republish_and_rollback_revokes_old_assets"
+    ],
+    "criticalGroups": [
+      {
+        "id": "E01",
+        "checks": [
+          "E01.invalid_credentials",
+          "E01.coordination_failure_clears_password",
+          "E01.login_restore_logout"
+        ]
+      },
+      {
+        "id": "E02",
+        "checks": [
+          "E02.modes_and_scope",
+          "E02.choose_cancel_complete",
+          "E02.old_target_response",
+          "E02.draft_and_pending_navigation_guard",
+          "E02.v4_governance_owner_and_member_scope"
+        ]
+      },
+      {
+        "id": "E03",
+        "checks": [
+          "E03.create_and_readback",
+          "E03.cursor_reset",
+          "E03.authorization_write_readback"
+        ]
+      },
+      {
+        "id": "E04",
+        "checks": [
+          "E04.revoke_cancel_confirm"
+        ]
+      },
+      {
+        "id": "E05",
+        "checks": [
+          "E05.injected_read_errors",
+          "E05.saved_read_failure",
+          "E05.real_write_lost_response",
+          "E05.authorization_original_scope_recovery",
+          "E05.tenant_creation_partial_success",
+          "E05.injected_401_exits_session"
+        ]
+      },
+      {
+        "id": "E06",
+        "checks": [
+          "E06.real_two_tab_refresh",
+          "E06.late_response_after_logout"
+        ]
+      }
+    ]
+  },
+  "reportAcceptance": "integration-decisions/e2e-v4-v7-checkpoint.json",
+  "fieldAcceptancePending": [
+    "signed iOS and Android verified HTTPS callbacks on a controlled domain",
+    "real report product integration"
+  ],
+  "containerImageSmoke": {
+    "imageId": "sha256:e981f6641d611ba520c4be274c9eb1ce394fc72bb5dd071619bf197068ee1f43",
+    "existingPostgresContainer": "pg",
+    "checks": [
+      "server readiness",
+      "bundled web UI",
+      "administrator login before and after restart",
+      "same signing identity after restart"
+    ]
+  },
+  "legacyInteractiveSample": {
+    "source": "tenant_v7",
+    "tenantId": "legacy-claim",
+    "afterUpgrade": "legacy_unclaimed",
+    "verifiedInBrowser": "candidate selection before confirmation"
+  },
+  "livePostgres": {
+    "imageId": "sha256:7120549c811039cc3c3726a12dc8e6eaba243076a7b1c2dbbbf46c05b67b8c79",
+    "testTargets": [
+      {
+        "target": "tests/live_access.rs",
+        "status": "ok",
+        "passed": 21,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_access_admin.rs",
+        "status": "ok",
+        "passed": 94,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_access_bootstrap.rs",
+        "status": "ok",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_access_tenants.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_business_admin.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_integration_credentials.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_platform_account_governance.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_pool.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_postgres.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_tenant_registration.rs",
+        "status": "ok",
+        "passed": 68,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_bootstrap_admin.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/live_reference_host.rs",
+        "status": "ok",
+        "passed": 41,
+        "failed": 0,
+        "ignored": 0
+      }
+    ],
+    "passed": 266,
+    "fixtureCleanup": "confirmed",
+    "testThreads": 2
+  },
+  "packagedReactHostBrowserChecks": [
+    "PASS tenant role grant, authorization, revocation and isolation in Chromium",
+    "PASS embedded tenant member search, pause/restore, role grant/revoke and stale-scope isolation",
+    "PASS shared browser: independent platform/tenant login, restore and logout; host detail stays cleared"
+  ]
+}

@@ -232,3 +232,60 @@ The historical tenant_v6 upgrade path, including the scan-login schema and expli
 recovery closure migration, is documented in the [scan-login upgrade
 procedure](device-scan-login-upgrade.md). Device sessions and recovery windows
 are not shortened by the browser-only private-network HTTP mode.
+
+## Product backend decisions
+
+### V4 database preparation
+
+In a maintenance window, run the V4 CLI against the reference host configuration
+for the intended schema. Preflight reports the current layout, tenant and
+account counts, and historical callback classifications. Save a verified backup
+of the v7 source before running the upgrade.
+
+```sh
+embedded-idp-app v4-schema preflight --config host.json
+embedded-idp-app v4-schema upgrade --config host.json
+embedded-idp-app v4-schema check --config host.json
+```
+
+For an empty installation, use `v4-schema init --config host.json` and then run
+administrator bootstrap. The access layout is `tenant_v8`. The separate
+`integration-decisions-init` command prepares the product backend capability.
+The [report acceptance checkpoint](design/integration-decisions/e2e-v4-v7-checkpoint.json)
+records a v7 backup restore, rejection by the prior host after upgrade, and all eleven report cases.
+
+In explicit JSON configuration version 2, select the real business login entries
+whose bearer access tokens a product may present. Both surfaces are opt-in.
+This runtime fragment selects an existing business entry named `reports-web`.
+
+```json
+"integration_decisions": {
+  "admin_enabled": true,
+  "decisions_enabled": true,
+  "token_profiles": ["reports-web"]
+}
+```
+
+After preparing the base Access schema, initialize the optional extension with
+the migration account. Runtime startup checks the prepared extension.
+
+```sh
+embedded-idp-app integration-decisions-init --config /path/to/idp.json
+embedded-idp-app --config /path/to/idp.json
+```
+
+Management operations use the authenticated management mount, for example
+`/api/admin/integration/services` when the management prefix is `/api`. A
+product calls `POST /integration/v1/decisions` on the reference host with its
+service credential and the original user's business access token. Each profile
+uses the selected entry's client, the configured issuer, the reference host's
+`embedded-idp-business` audience and live session validation. Device-proof
+entries cannot be selected. Operators can expose either surface independently
+using the same credential database and profile definitions. To narrow an existing
+management administrator's operations, set `admin_action_limits` in this
+fragment to a map from verified account IDs to `read_only` or `rotate_only`.
+The latter allows reads, rotation and early retirement of a retiring key.
+Domain administrator checks still apply to every operation. Store the issued
+credential in the product backend's secret store before closing the initial
+response. See the [decision and lifecycle contract](integration-decisions-design.md)
+and the [independent report example](../examples/http-report-product/).

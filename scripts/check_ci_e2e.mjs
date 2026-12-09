@@ -47,8 +47,14 @@ try {
   assert.equal(dirname(statePath), await realpath(fixture.dir));
   assert.equal(dirname(dirname(statePath)), await realpath(tmpdir()));
   assert.match(basename(fixture.dir), /^idp-ui-b-[a-zA-Z0-9_-]+$/);
-  assert.match(fixture.container, /^idp-ui-b-[a-f0-9]+$/);
-  assert.equal(execFileSync('docker', ['inspect', '--format', '{{index .Config.Labels "idp.ui-b.fixture"}}', fixture.container], { encoding: 'utf8', timeout: 15000 }).trim(), fixture.dir);
+  if (fixture.borrowed_database) {
+    assert.equal(fixture.container, process.env.IDP_UI_PG_CONTAINER);
+    assert.equal(fixture.db_uri === process.env.IDP_UI_FIXTURE_PG_URI, true, 'wrong test database');
+    assert.match(new URL(fixture.db_uri).pathname, /^\/idp_e2e_[a-f0-9]{20}$/);
+  } else {
+    assert.match(fixture.container, /^idp-ui-b-[a-f0-9]+$/);
+    assert.equal(execFileSync('docker', ['inspect', '--format', '{{index .Config.Labels "idp.ui-b.fixture"}}', fixture.container], { encoding: 'utf8', timeout: 15000 }).trim(), fixture.dir);
+  }
   assert.deepEqual(Object.keys(fixture.schemas).sort(), ['disabled', 'enabled']);
   for (const [mode, schema] of Object.entries(fixture.schemas)) assert.match(schema, new RegExp(`^uib_${mode}_[a-f0-9]+$`));
   for (const key of ['enabled', 'disabled', 'fixed', 'choose']) {
@@ -71,7 +77,10 @@ try {
     page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(30000);
     page.on('pageerror', () => pageErrors.push('pageerror'));
     page.on('dialog', d => acceptedDialogs.has(page) ? d.accept() : d.dismiss());
-    page.on('request', r => { if (new URL(r.url()).pathname.startsWith(host.mount + '/admin/')) bearer = r.headers().authorization ?? bearer; });
+    page.on('request', r => {
+      const token = r.headers().authorization;
+      if (new URL(r.url()).pathname.startsWith(host.mount + '/admin/') && token?.startsWith('Bearer ')) bearer = token;
+    });
     const hash = key === 'disabled' ? '#/system/clients' : ['fixed', 'choose'].includes(key) ? '#/tenants/tenant-a/home' : '#/platform/clients';
     await page.goto(host.origin + host.ui + '/' + hash);
     const t = { page, host, bearer: () => bearer };
@@ -139,13 +148,20 @@ try {
     await checked('E01.login_restore_logout', async () => {
       await signIn(t, 'admin@example.test', fixture.password); const before = await session(t);
       await t.page.reload(); await t.page.locator('.management-shell').waitFor(); assert.equal((await session(t)).session_id, before.session_id);
+      assert.ok(before.account_name && before.account_name !== before.account_id);
+      const accountMenu = t.page.getByRole('button', { name: '账号菜单，' + before.account_name, exact: true });
+      await accountMenu.press('Enter');
+      await t.page.getByRole('menuitem', { name: '退出登录', exact: true }).waitFor();
+      await t.page.keyboard.press('Escape');
+      await t.page.getByRole('menuitem', { name: '退出登录', exact: true }).waitFor({ state: 'hidden' });
       const old = t.bearer();
       assert.ok(old?.startsWith('Bearer '));
       const endpoint = t.host.origin + t.host.mount + '/admin/auth/browser/logout';
       // The client clears the page before the network operation completes.
       // Wait for the real revocation response before probing the old token.
       const logoutResponse = t.page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'POST');
-      await button(t.page, '退出登录').click();
+      await t.page.getByRole('button', { name: /^账号菜单，/ }).click();
+      await t.page.getByRole('menuitem', { name: '退出登录', exact: true }).click();
       assert.equal((await logoutResponse).status(), 204);
       await t.page.getByLabel('邮箱', { exact: true }).waitFor();
       const response = await t.page.request.get(t.host.origin + t.host.mount + '/admin/auth/session', { headers: { authorization: old } });
@@ -160,6 +176,8 @@ try {
         await locate(t.page, 'management-ui-b'); await drawer(t.page).getByText('正在编辑已有配置', { exact: false }).waitFor(); await close(t.page);
       }
       const fixed = await open(await context(), 'fixed'); let calls = 0;
+      assert.deepEqual((await session(fixed)).tenant_workspace, { tenant_name: 'UI B tenant-a', can_switch_tenant: false });
+      await fixed.page.locator('.management-sidebar').getByText('UI B tenant-a', { exact: true }).waitFor();
       fixed.page.on('request', r => { if (new URL(r.url()).pathname.includes('/admin/clients')) calls++; });
       await fixed.page.evaluate(() => { location.hash = '#/platform/clients'; });
       await fixed.page.getByRole('heading', { name: '无权访问', exact: true }).waitFor(); assert.equal(calls, 0);
@@ -167,6 +185,44 @@ try {
       const forged = await operator.page.request.get(operator.host.origin + operator.host.mount + '/admin/tenants', { headers: { 'x-embedded-idp-subject': 'synthetic-admin' } }); assert.equal(forged.status(), 401);
     });
     await runNavigationChecks(helpers);
+    if (fixture.borrowed_database) {
+      await checked('E02.v4_governance_owner_and_member_scope', async () => {
+        const chooser = await open(await context(), 'choose', false);
+        await chooser.page.getByLabel('邮箱', { exact: true }).fill('tenant-a@example.test');
+        await chooser.page.getByLabel('密码', { exact: true }).fill(fixture.password);
+        await button(chooser.page, '登录').click();
+        await button(chooser.page, '进入 UI B tenant-b').waitFor();
+        assert.equal(await button(chooser.page, '进入 UI B tenant-c').count(), 0);
+        await button(chooser.page, '进入 UI B tenant-b').click();
+        await chooser.page.locator('.management-shell').waitFor();
+        assert.equal(await chooser.page.locator('meta[name="idp-tenant-governance"][content="enabled"]').count(), 1);
+        await chooser.page.evaluate(() => { location.hash = '#/tenants/tenant-b/governance'; });
+        const viewer = await read(chooser, '/tenant-governance/self');
+        assert.equal(viewer.tenant_id, 'tenant-b');
+        assert.equal(viewer.is_tenant_admin, true);
+        await chooser.page.locator('.tenant-owner-summary').getByText('租户管理员', { exact: true }).waitFor();
+        assert.equal(await button(chooser.page, '任命管理员').count(), 0);
+
+        const owner = await open(await context(), 'fixed');
+        const p = owner.page;
+        await p.evaluate(() => { location.hash = '#/tenants/tenant-a/governance'; });
+        await p.locator('.tenant-owner-summary').getByText('所有者', { exact: true }).waitFor();
+        const initial = await read(owner, '/tenant-governance/self');
+        for (const name of ['任命管理员', '移除管理员权限']) {
+          await button(p, name).click();
+          const row = p.getByRole('row').filter({ hasText: 'tenant-b@example.test' });
+          await button(row, '选择此成员').click();
+          await button(p, '核对并继续').click();
+          const modal = dialog(p, '确认' + name);
+          await modal.getByText('目标账号：', { exact: false }).waitFor();
+          await button(modal, name).click();
+          await modal.waitFor({ state: 'hidden' });
+          await p.locator('.tenant-owner-summary').getByText('所有者', { exact: true }).waitFor();
+          const now = await read(owner, '/tenant-governance/self');
+          assert.equal(now.version, initial.version + (name === '任命管理员' ? 1 : 2));
+        }
+      });
+    }
   });
   await group('E03', async () => {
     await checked('E03.create_and_readback', async () => {
@@ -371,7 +427,8 @@ try {
       assert.equal(maximum, 1); assert.deepEqual(statuses, [200, 200]);
       for (const t of [first, second]) assert.equal((await session(t)).session_id, original.session_id);
       const other = await open(c, 'disabled'), otherSession = await session(other);
-      await button(first.page, '退出登录').click(); await first.page.getByLabel('邮箱', { exact: true }).waitFor(); await second.page.getByLabel('邮箱', { exact: true }).waitFor();
+      await first.page.getByRole('button', { name: /^账号菜单，/ }).click();
+      await first.page.getByRole('menuitem', { name: '退出登录', exact: true }).click(); await first.page.getByLabel('邮箱', { exact: true }).waitFor(); await second.page.getByLabel('邮箱', { exact: true }).waitFor();
       await other.page.reload(); await other.page.locator('.management-shell').waitFor(); assert.equal((await session(other)).session_id, otherSession.session_id);
     });
     await runLateLogoutCheck(helpers);

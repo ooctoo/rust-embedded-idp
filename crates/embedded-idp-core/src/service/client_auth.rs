@@ -1,11 +1,11 @@
-use crate::{ClientSecretError, ClientSecretVerifier, OidcClient, OidcClientType, StoreError};
+use crate::{ClientSecretError, ClientSecretVerifier, OidcClient, StoreError};
 
 pub(crate) fn authenticate_client(
     client: &OidcClient,
     provided_secret: Option<&str>,
     verifier: &impl ClientSecretVerifier,
 ) -> Result<(), StoreError> {
-    if client.client_type != OidcClientType::ConfidentialWeb {
+    if !client.client_type.is_confidential() {
         return Ok(());
     }
 

@@ -103,7 +103,8 @@ impl ManagementClientPreparationStore for PostgresStorageAdapter {
             &[],
         )
         .map_err(access_db_error)?;
-        if !schema_facts(&mut tx, s, plan.mode())?.bootstrap_completed {
+        let facts = schema_facts(&mut tx, s, plan.mode())?;
+        if !facts.bootstrap_completed {
             return Err(StoreError::Conflict("access.bootstrap_required"));
         }
         let mut admin = super::admin::PostgresAccessAdminTransaction {
@@ -111,6 +112,7 @@ impl ManagementClientPreparationStore for PostgresStorageAdapter {
             schema: s,
             mode: plan.mode(),
             actor: None,
+            v4_governance: facts.version == super::ACCESS_V4_SCHEMA_VERSION,
         };
         if !admin.has_effective_security_admin("0", RoleKind::SystemAdmin)? {
             return Err(StoreError::Conflict("access.last_security_admin"));

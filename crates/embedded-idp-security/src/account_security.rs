@@ -143,9 +143,9 @@ impl RingAccountSecurityCrypto {
 
     fn digest_key_for(purpose: SecurityDigestPurpose, keys: &AccountSecurityKeySet) -> &[u8; 32] {
         match purpose {
-            SecurityDigestPurpose::RecoveryHandle | SecurityDigestPurpose::ReceiptSecret => {
-                &keys.secret_key
-            }
+            SecurityDigestPurpose::RecoveryHandle
+            | SecurityDigestPurpose::PersonalSession
+            | SecurityDigestPurpose::ReceiptSecret => &keys.secret_key,
             SecurityDigestPurpose::Command => &keys.command_key,
             SecurityDigestPurpose::RecoveryCode => &keys.code_key,
         }
@@ -361,6 +361,7 @@ fn validate_context(context: &SecurityCryptoContext) -> Result<(), SecurityCrypt
 fn digest_purpose_name(purpose: SecurityDigestPurpose) -> &'static [u8] {
     match purpose {
         SecurityDigestPurpose::RecoveryHandle => b"recovery_handle",
+        SecurityDigestPurpose::PersonalSession => b"personal_session",
         SecurityDigestPurpose::ReceiptSecret => b"receipt_secret",
         SecurityDigestPurpose::Command => b"command",
         SecurityDigestPurpose::RecoveryCode => b"recovery_code",

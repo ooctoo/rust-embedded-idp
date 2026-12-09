@@ -51,12 +51,15 @@ impl HelperRequest {
             || email.recipient.is_empty()
             || email.recipient.len() > 1024
             || email.text_body.len() > 12 * 1024
-            || email.purpose != SecurityEmailPurpose::PasswordRecovery
         {
             return Err(());
         }
+        let purpose = match email.purpose {
+            SecurityEmailPurpose::PasswordRecovery => "password_recovery",
+            SecurityEmailPurpose::PersonalVerification => "personal_verification",
+        };
         let result = Self {
-            purpose: "password_recovery".into(),
+            purpose: purpose.into(),
             recipient: email.recipient,
             body: email.text_body,
             smtp_host: config.smtp.host.clone(),
@@ -81,7 +84,11 @@ impl HelperRequest {
     }
 
     fn into_config_and_email(self) -> Result<(EmailDeliveryConfig, OutboundEmail), ()> {
-        if self.purpose != "password_recovery" || self.recipient.is_empty() {
+        if !matches!(
+            self.purpose.as_str(),
+            "password_recovery" | "personal_verification"
+        ) || self.recipient.is_empty()
+        {
             return Err(());
         }
         let tls_mode = match self.smtp_tls.as_str() {
@@ -362,6 +369,22 @@ mod tests {
             recipient: "private@example.test".into(),
             text_body: "private-code-123456".into(),
         }
+    }
+
+    #[test]
+    fn personal_verification_uses_its_dedicated_helper_purpose() {
+        let bytes = HelperRequest::from_config(
+            &config(),
+            SecurityEmail {
+                purpose: SecurityEmailPurpose::PersonalVerification,
+                recipient: "private@example.test".into(),
+                text_body: "personal code".into(),
+            },
+        )
+        .unwrap();
+        let request: HelperRequest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(request.purpose, "personal_verification");
+        assert!(request.into_config_and_email().is_ok());
     }
 
     #[tokio::test]

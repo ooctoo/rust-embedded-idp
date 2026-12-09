@@ -1,0 +1,784 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OIDC login profiles and browser authorization",
+    "version": "4.0.0"
+  },
+  "paths": {
+    "/admin/clients/{client_id}/login-profile": {
+      "put": {
+        "operationId": "approveLoginChannel",
+        "description": "An authenticated platform client administrator approves a dedicated client. Use expected_version 0 for first approval.",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "managementBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings or scope override"
+          },
+          "401": {
+            "description": "Management authentication required"
+          },
+          "403": {
+            "description": "Insufficient authority"
+          },
+          "404": {
+            "description": "Profile or client unavailable in this scope"
+          },
+          "409": {
+            "description": "Version or binding conflict"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "503": {
+            "description": "Dependency unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "readPlatformLoginProfile",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "managementBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current dedicated client and its profile. A null profile means that the dedicated client awaits approval.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "client_id": {
+                      "type": "string"
+                    },
+                    "profile": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Profile"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "client_id",
+                    "profile"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Client does not use dedicated login profiles."
+          },
+          "401": {
+            "description": "Management authentication required."
+          },
+          "403": {
+            "description": "Platform client management permission required."
+          },
+          "404": {
+            "description": "Client not found."
+          }
+        }
+      }
+    },
+    "/admin/tenant-governance/self/login-clients/{client_id}": {
+      "get": {
+        "operationId": "readDelegatedLoginChannel",
+        "description": "Read the profile delegated to the current tenant. Tenant and business override headers are rejected.",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "managementBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings or scope override"
+          },
+          "401": {
+            "description": "Management authentication required"
+          },
+          "403": {
+            "description": "Insufficient authority"
+          },
+          "404": {
+            "description": "Profile or client unavailable in this scope"
+          },
+          "409": {
+            "description": "Version or binding conflict"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "503": {
+            "description": "Dependency unavailable"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "narrowDelegatedLoginChannel",
+        "description": "An active tenant security administrator selects enabled settings from the current platform-approved sets. Updating the version invalidates outstanding authorization codes.",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "managementBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings or scope override"
+          },
+          "401": {
+            "description": "Management authentication required"
+          },
+          "403": {
+            "description": "Insufficient authority"
+          },
+          "404": {
+            "description": "Profile or client unavailable in this scope"
+          },
+          "409": {
+            "description": "Version or binding conflict"
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "503": {
+            "description": "Dependency unavailable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Settings"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/hosted/authorize": {
+      "get": {
+        "operationId": "beginHostedLogin",
+        "description": "Open as a top-level browser navigation to the trusted IDP. The registered client and its server-side entry identify one active tenant. The temporary transaction lasts five minutes. Each transaction uses its own HttpOnly cookie and CSRF proof. Completing or cancelling clears only that transaction. A request carrying eight pending hosted login cookies receives 429. Host admission can apply source limits.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "response_type",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "redirect_uri",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Includes openid and only scopes enabled by this host."
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          {
+            "in": "query",
+            "name": "nonce",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "in": "query",
+            "name": "code_challenge",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 43,
+              "maxLength": 43
+            }
+          },
+          {
+            "in": "query",
+            "name": "code_challenge_method",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "S256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "IDP credential form with a CSRF value and transaction ID.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "HttpOnly, SameSite=Lax, Path=/ and Secure for HTTPS."
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or unknown entry.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Eight pending transaction cookies, or the host admission limit."
+          },
+          "503": {
+            "description": "Store or host admission unavailable."
+          }
+        }
+      }
+    },
+    "/auth/hosted/login": {
+      "post": {
+        "operationId": "loginHostedTransaction",
+        "description": "The IDP form posts from the exact server-configured Origin. Transaction ID, cookie and CSRF value must match.",
+        "security": [
+          {
+            "hostedCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "transaction_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "csrf": {
+                    "type": "string"
+                  },
+                  "identifier": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "client_id",
+                  "transaction_id",
+                  "csrf",
+                  "identifier",
+                  "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "description": "Invalid, consumed, expired or stale transaction.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser source rejected.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Store or credential-work budget unavailable."
+          },
+          "303": {
+            "description": "Continue to the registered callback with its state and a single-use authorization code.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Incorrect credentials. Retry on the IDP.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request or transaction attempt limit reached."
+          }
+        }
+      }
+    },
+    "/auth/hosted/cancel": {
+      "post": {
+        "operationId": "cancelHostedTransaction",
+        "description": "The IDP form posts from the exact server-configured Origin. Transaction ID, cookie and CSRF value must match.",
+        "security": [
+          {
+            "hostedCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "transaction_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "csrf": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "client_id",
+                  "transaction_id",
+                  "csrf"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "description": "Invalid, consumed, expired or stale transaction.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser source rejected.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Store or credential-work budget unavailable."
+          },
+          "200": {
+            "description": "Cancellation confirmation on the IDP.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "managementBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "hostedCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-idp-hosted-{transaction_uuid_hex}",
+        "description": "Replace the placeholder with the transaction UUID in 32-digit lowercase hexadecimal. HTTP loopback development uses idp_hosted_dev-{transaction_uuid_hex}."
+      }
+    },
+    "schemas": {
+      "Profile": {
+        "type": "object",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "login_entry": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "web_bff",
+              "web_spa",
+              "ios_https",
+              "android_https",
+              "native_private",
+              "desktop_loopback"
+            ]
+          },
+          "application_identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-verified native identity. For iOS, TEAMID.bundle.id. For Android, package@hex-SHA256. Private scheme uses the reverse-domain app identity."
+          },
+          "approved_redirect_uris": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "approved_browser_origins": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "redirect_uris": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "browser_origins": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client_id",
+          "version",
+          "tenant_id",
+          "login_entry",
+          "issuer",
+          "channel",
+          "application_identity",
+          "approved_redirect_uris",
+          "approved_browser_origins",
+          "redirect_uris",
+          "browser_origins",
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "Approval": {
+        "type": "object",
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tenant_id": {
+            "type": "string"
+          },
+          "login_entry": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "web_bff",
+              "web_spa",
+              "ios_https",
+              "android_https",
+              "native_private",
+              "desktop_loopback"
+            ]
+          },
+          "application_identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-verified native identity. For iOS, TEAMID.bundle.id. For Android, package@hex-SHA256. Private scheme uses the reverse-domain app identity."
+          },
+          "approved_redirect_uris": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "approved_browser_origins": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "redirect_uris": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "browser_origins": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_version",
+          "tenant_id",
+          "login_entry",
+          "issuer",
+          "channel",
+          "approved_redirect_uris",
+          "approved_browser_origins",
+          "redirect_uris",
+          "browser_origins",
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "redirect_uris": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "browser_origins": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_version",
+          "redirect_uris",
+          "browser_origins",
+          "enabled"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

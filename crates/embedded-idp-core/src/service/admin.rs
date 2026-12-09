@@ -299,6 +299,11 @@ fn build_client_for_upsert(
     client_secret_hasher: &impl ClientSecretHasher,
 ) -> Result<OidcClient, StoreError> {
     let client_secret_hash = match command.client_type {
+        OidcClientType::ProfilePublic | OidcClientType::ProfileConfidential => {
+            return Err(StoreError::Conflict(
+                "oidc_client.profile_requires_tenant_host",
+            ))
+        }
         OidcClientType::PublicDesktop => None,
         OidcClientType::ConfidentialWeb => match command
             .client_secret

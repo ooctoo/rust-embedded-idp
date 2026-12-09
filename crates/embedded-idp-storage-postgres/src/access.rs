@@ -1,10 +1,16 @@
 mod admin;
+mod v4;
+pub use v4::{GovernanceMigrationFacts, ACCESS_V4_SCHEMA_VERSION};
 mod authentication;
 mod device_management;
 mod device_proof;
+mod hosted_login;
 mod management_preparation;
 mod oidc;
+pub(crate) mod onboarding;
 mod password_retirement;
+mod personal_account;
+mod personal_tenant_onboarding;
 mod recovery_account;
 mod refresh;
 mod registration;
@@ -23,6 +29,7 @@ use embedded_idp_core::access::{
     Role, RoleKind, RoleStatus, SubjectTenant, TenancyMode, Tenant, TenantMembership,
     TenantRegistration, TenantRegistrationStore, TenantStatus,
 };
+use embedded_idp_core::access::{FixedSignupForm, UsernameMode};
 use embedded_idp_core::StoreError;
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -206,6 +213,15 @@ fn time(value: i64) -> Result<SystemTime, StoreError> {
         .ok_or_else(invalid)
 }
 
+pub(crate) fn supported_access_version(version: &str) -> bool {
+    [
+        ACCESS_SCHEMA_VERSION,
+        ACCESS_PQC_SCHEMA_VERSION,
+        ACCESS_V4_SCHEMA_VERSION,
+    ]
+    .contains(&version)
+}
+
 fn schema_facts(
     client: &mut impl PgExecutor,
     schema: &str,
@@ -213,7 +229,7 @@ fn schema_facts(
 ) -> Result<AccessSchemaFacts, StoreError> {
     let row = client.query_opt(&format!("select module_version, tenancy_mode, bootstrap_completed_at_epoch is not null as bootstrapped from {schema}.access_state where singleton"), &[]).map_err(access_db_error)?.ok_or_else(invalid)?;
     let version: String = row.get("module_version");
-    if ![ACCESS_SCHEMA_VERSION, ACCESS_PQC_SCHEMA_VERSION].contains(&version.as_str())
+    if !supported_access_version(&version)
         || row.get::<_, String>("tenancy_mode") != mode_name(mode)
     {
         return Err(StoreError::Conflict("access.schema_mode_or_version"));
@@ -236,7 +252,7 @@ impl PostgresStorageAdapter {
         mode: TenancyMode,
         catalog: &PermissionCatalog,
     ) -> Result<AccessSchemaFacts, StoreError> {
-        self.initialize_access(mode, catalog, false)
+        self.initialize_access(mode, catalog, ACCESS_SCHEMA_VERSION)
     }
 
     /// Prepares a new schema supporting ML-DSA device keys. Refuses an
@@ -246,16 +262,16 @@ impl PostgresStorageAdapter {
         mode: TenancyMode,
         catalog: &PermissionCatalog,
     ) -> Result<AccessSchemaFacts, StoreError> {
-        self.initialize_access(mode, catalog, true)
+        self.initialize_access(mode, catalog, ACCESS_PQC_SCHEMA_VERSION)
     }
 
     fn initialize_access(
         &self,
         mode: TenancyMode,
         catalog: &PermissionCatalog,
-        device_pqc: bool,
+        target: &str,
     ) -> Result<AccessSchemaFacts, StoreError> {
-        let (version, ddl) = if device_pqc {
+        let (version, ddl) = if target != ACCESS_SCHEMA_VERSION {
             (ACCESS_PQC_SCHEMA_VERSION, PQC_DDL)
         } else {
             (ACCESS_SCHEMA_VERSION, DDL)
@@ -295,7 +311,15 @@ impl PostgresStorageAdapter {
         if exists {
             validate_layout(&mut tx, schema)?;
             let facts = schema_facts(&mut tx, schema, mode)?;
-            if device_pqc && facts.version != version {
+            if target == ACCESS_V4_SCHEMA_VERSION && facts.version != target {
+                return Err(StoreError::Conflict("access.v4_explicit_upgrade_required"));
+            }
+            if facts.version == ACCESS_V4_SCHEMA_VERSION {
+                tx.batch_execute("set local search_path=pg_catalog")
+                    .map_err(access_db_error)?;
+                v4::validate(&mut tx, schema)?;
+            }
+            if target == ACCESS_PQC_SCHEMA_VERSION && facts.version == ACCESS_SCHEMA_VERSION {
                 return Err(StoreError::Conflict("access.device_pqc_requires_tenant_v7"));
             }
             tx.commit().map_err(access_db_error)?;
@@ -323,6 +347,9 @@ impl PostgresStorageAdapter {
             }
             tx.execute(&format!("insert into {schema}.access_permissions(tenant_id,business_id,resource_type,action,category,description,enabled,archived,version) values('0',$1,$2,$3,$4,$5,$6,$7,$8)"), &[&definition.key.business_id, &definition.key.resource_type, &definition.key.action, &category_name(definition.category), &definition.description, &definition.enabled, &definition.archived, &(definition.version as i64)]).map_err(access_db_error)?;
         }
+        if target == ACCESS_V4_SCHEMA_VERSION {
+            v4::apply(&mut tx, schema)?;
+        }
         // PostgreSQL may silently choose alternate constraint/index names in a
         // shared schema. Do not commit a layout that the next inspection rejects.
         validate_layout(&mut tx, schema)?;
@@ -337,7 +364,15 @@ impl PostgresStorageAdapter {
     ) -> Result<AccessSchemaFacts, StoreError> {
         let mut client = self.connect()?;
         validate_layout(&mut client, self.schema_name())?;
-        schema_facts(&mut client, self.schema_name(), mode)
+        let facts = schema_facts(&mut client, self.schema_name(), mode)?;
+        if facts.version == ACCESS_V4_SCHEMA_VERSION {
+            let mut tx = client.transaction().map_err(access_db_error)?;
+            tx.batch_execute("set local search_path=pg_catalog")
+                .map_err(access_db_error)?;
+            v4::validate(&mut tx, self.schema_name())?;
+            tx.commit().map_err(access_db_error)?;
+        }
+        Ok(facts)
     }
 }
 
@@ -347,6 +382,7 @@ impl PostgresStorageAdapter {
 pub struct PostgresAccessStore {
     adapter: PostgresStorageAdapter,
     mode: TenancyMode,
+    v4_governance: bool,
 }
 impl PostgresAccessStore {
     pub fn new(adapter: PostgresStorageAdapter, mode: TenancyMode) -> Result<Self, StoreError> {
@@ -360,13 +396,21 @@ impl PostgresAccessStore {
         device_pqc: bool,
     ) -> Result<Self, StoreError> {
         let facts = adapter.inspect_access_schema(mode)?;
-        if device_pqc && facts.version != ACCESS_PQC_SCHEMA_VERSION {
+        if device_pqc && facts.version == ACCESS_SCHEMA_VERSION {
             return Err(StoreError::Conflict("access.device_pqc_requires_tenant_v7"));
         }
         if !facts.bootstrap_completed {
             return Err(StoreError::Conflict("access.bootstrap_required"));
         }
-        Ok(Self { adapter, mode })
+        Ok(Self {
+            adapter,
+            mode,
+            v4_governance: facts.version == ACCESS_V4_SCHEMA_VERSION,
+        })
+    }
+
+    pub fn has_v4_governance(&self) -> bool {
+        self.v4_governance
     }
 
     /// Verifies that the prepared Access schema can serve traffic without
@@ -466,6 +510,34 @@ impl AccessReadStore for PostgresAccessStore {
 }
 
 impl TenantRegistrationStore for PostgresAccessStore {
+    fn fixed_signup_form(
+        &self,
+        tenant: &str,
+        entry: &str,
+    ) -> Result<Option<FixedSignupForm>, StoreError> {
+        if !self.has_v4_governance() {
+            return Ok(None);
+        }
+        let s = self.adapter.schema_name();
+        let row = self.adapter.connect()?.query_opt(&format!(
+            "select t.name,p.username_mode from {s}.access_tenants t
+             join {s}.tenant_registration_policies p on p.tenant_id=t.id
+             join {s}.tenant_fixed_signup_entries e on e.tenant_id=t.id
+             where t.id=$1 and e.entry_id=$2 and e.enabled and t.status='active' and t.allow_registration"
+        ), &[&tenant,&entry]).map_err(access_db_error)?;
+        row.map(|row| {
+            Ok(FixedSignupForm {
+                tenant_name: row.get(0),
+                username_mode: match row.get::<_, &str>(1) {
+                    "off" => UsernameMode::Off,
+                    "optional" => UsernameMode::Optional,
+                    "required" => UsernameMode::Required,
+                    _ => return Err(invalid()),
+                },
+            })
+        })
+        .transpose()
+    }
     fn create_registered_account(
         &self,
         registration: &TenantRegistration,
@@ -489,12 +561,30 @@ impl TenantRegistrationStore for PostgresAccessStore {
         )
         .map_err(access_db_error)?;
         self.verify(&mut tx)?;
-        let row = tx.query_opt(&format!("select status,allow_registration from {s}.access_tenants where id=$1 for share"), &[&tenant]).map_err(access_db_error)?.ok_or(StoreError::NotFound("tenant"))?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "select status,allow_registration from {s}.access_tenants where id=$1 for share"
+                ),
+                &[&tenant],
+            )
+            .map_err(access_db_error)?
+            .ok_or(StoreError::NotFound("tenant"))?;
         if row.get::<_, &str>("status") != "active" || !row.get::<_, bool>("allow_registration") {
             return Err(StoreError::Conflict("tenant.registration_closed"));
         }
         tx.execute(&format!("insert into {s}.accounts(id,registration_tenant_id,email,password_hash,display_name,status,created_at_epoch) values($1,$2,$3,$4,$5,'pending_verification',$6)"), &[&account_id,&tenant,&account.email,&account.password_hash,&account.display_name,&epoch(account.created_at)?]).map_err(access_db_error)?;
         tx.execute(&format!("insert into {s}.access_memberships(tenant_id,account_id,status,version,joined_at_epoch) values($1,$2,'active',1,$3)"), &[&tenant,&account_id,&epoch(registration.membership().joined_at)?]).map_err(access_db_error)?;
+        if self.has_v4_governance() && self.mode == TenancyMode::Enabled {
+            let (entry, username) = registration.signup_channel();
+            let entry = entry.ok_or(StoreError::Conflict("tenant.registration_closed"))?;
+            let (version, alias) =
+                onboarding::fixed_signup(&mut tx, s, tenant, entry, &account.email, username)?;
+            tx.execute(&format!("insert into {s}.tenant_pending_signups(account_id,tenant_id,entry_id,policy_version,username) values($1,$2,$3,$4,$5)"),
+                &[&account_id,&tenant,&entry,&version,&alias]).map_err(access_db_error)?;
+        } else if registration.signup_channel().1.is_some() {
+            return Err(StoreError::Conflict("username_disabled"));
+        }
         tx.execute(&format!("insert into {s}.email_verification_codes(tenant_id,id,account_id,email,code,issued_at_epoch,expires_at_epoch) values($1,$2,$3,$4,$5,$6,$7)"), &[&tenant,&verification_id,&account_id,&verification.email,&verification.code,&epoch(verification.issued_at)?,&epoch(verification.expires_at)?]).map_err(access_db_error)?;
         tx.commit().map_err(access_db_error)
     }
@@ -582,7 +672,7 @@ fn check_grants(
     // One parameterized SQL statement, one snapshot, stable duplicate/input order.
     let sql = format!(
         r#"
-with state as (select tenancy_mode=$7 and module_version in ($8,$9) and bootstrap_completed_at_epoch is not null as valid from {schema}.access_state where singleton)
+with state as (select tenancy_mode=$7 and module_version in ($8,$9,$10) and bootstrap_completed_at_epoch is not null as valid from {schema}.access_state where singleton)
 select coalesce((select valid from state),false) as valid, exists (
  select 1 from {schema}.accounts a
  join {schema}.access_memberships m on m.account_id=a.id and m.tenant_id=$1
@@ -625,6 +715,7 @@ from unnest($4::text[],$5::text[],$6::text[]) with ordinality q(resource_type,ac
                 &mode_name(mode),
                 &ACCESS_SCHEMA_VERSION,
                 &ACCESS_PQC_SCHEMA_VERSION,
+                &ACCESS_V4_SCHEMA_VERSION,
             ],
         )
         .map_err(access_db_error)?;
@@ -653,7 +744,10 @@ mod scan_login_schema_tests {
             "primary key(tenant_id,host_scope,entry_id,device_id,origin_action,origin_operation_id)",
             "unique(tenant_id,session_id)",
         ] {
-            assert!(DDL.contains(required) && PQC_DDL.contains(required), "missing {required}");
+            assert!(
+                DDL.contains(required) && PQC_DDL.contains(required),
+                "missing {required}"
+            );
         }
     }
 }
@@ -674,3 +768,4 @@ pub use recovery_completion::PostgresRecoveryCompletionTransaction;
 
 mod security_outbox;
 pub use security_outbox::PostgresSecurityOutboxTransaction;
+mod integration_credentials;

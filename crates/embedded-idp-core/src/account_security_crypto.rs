@@ -16,6 +16,7 @@ pub struct SecurityCryptoContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecurityDigestPurpose {
     RecoveryHandle,
+    PersonalSession,
     ReceiptSecret,
     Command,
     RecoveryCode,
