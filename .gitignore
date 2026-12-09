@@ -18,3 +18,12 @@ coverage/
 .DS_Store
 .idea/
 .vscode/
+
+# Local agent and tool state
+.codegraph/
+.playwright-cli/
+.scratch/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
