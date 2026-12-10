@@ -1,8 +1,22 @@
 {
   "name": "@embedded-idp/redirect",
   "version": "4.0.0",
+  "description": "OIDC authorization code + PKCE redirect client for rust-embedded-idp hosted login (SPA and BFF server helpers)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ooctoo/rust-embedded-idp.git",
+    "directory": "web/redirect"
+  },
+  "homepage": "https://github.com/ooctoo/rust-embedded-idp#readme",
+  "bugs": {
+    "url": "https://github.com/ooctoo/rust-embedded-idp/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
-  "files": ["dist"],
+  "files": ["dist", "README.md", "LICENSE"],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
     "./server": { "types": "./dist/server.d.ts", "import": "./dist/server.js" }

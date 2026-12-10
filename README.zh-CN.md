@@ -73,7 +73,9 @@ flowchart LR
 
 ## 发布与引入方式
 
-当前工作区 crate 均设置了 `publish = false`（尚未发布到 crates.io），`@embedded-idp/react` 设置了 `private: true`（尚未发布到 npm）。Rust 宿主可通过 Git 依赖或本地 workspace 路径引入；前端组件在本地执行 `pnpm --dir web build` 后按本地包路径引入（见[用户手册](docs/user-guide.zh-CN.md#4-嵌入-rust-宿主)）。
+- **Rust crates**：当前工作区 crate 均设置了 `publish = false`（尚未发布到 crates.io），可通过 Git tag 或本地 workspace 路径引入（见[用户手册](docs/user-guide.zh-CN.md#4-嵌入-rust-宿主)）。
+- **npm 包**：`@embedded-idp/react` 与 `@embedded-idp/redirect` 发布至 npm（`pnpm add @embedded-idp/react` / `pnpm add @embedded-idp/redirect`），也可在本地执行 `pnpm --dir web build` 后按路径引入。
+- **容器镜像**：多架构（`linux/amd64`、`linux/arm64`）参考宿主预构建镜像发布至 `ghcr.io/ooctoo/rust-embedded-idp`，用于本机试用与集成测试。
 
 ## 快速体验
 
@@ -85,7 +87,7 @@ flowchart LR
 ./scripts/docker_quickstart.sh admin@example.test
 ```
 
-按提示设置平台管理员密码，再打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/)（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。脚本从源码构建，默认仅监听回环地址。持久卷与重启方式见 [Docker 启动指南](docs/docker-quickstart.zh-CN.md)。
+按提示设置平台管理员密码，再打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/)（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。脚本默认拉取 `ghcr.io/ooctoo/rust-embedded-idp` 预构建镜像（传入 `--build` 可改为从源码构建），且仅监听回环地址。持久卷与重启方式见 [Docker 启动指南](docs/docker-quickstart.zh-CN.md)。
 
 ### 方式二：完整 V4 本机体验（个人门户、租户治理、品牌与报告产品）
 

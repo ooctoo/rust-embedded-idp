@@ -142,11 +142,9 @@ sharing the same IdP schema, or omitted.
 
 ## Packaging & distribution
 
-Workspace crates currently set `publish = false` (not published on crates.io),
-and `@embedded-idp/react` sets `private: true` (not published on npm). Consume
-the Rust crates via Git or workspace path dependencies, and build the React
-package locally with `pnpm --dir web build` (see the
-[user guide](docs/user-guide.md#4-embedding-the-module-in-a-rust-host)).
+- **Rust crates**: Workspace crates currently set `publish = false` (not published on crates.io). Consume them via Git tag or workspace path dependencies (see the [user guide](docs/user-guide.md#4-embedding-the-module-in-a-rust-host)).
+- **npm packages**: `@embedded-idp/react` and `@embedded-idp/redirect` are published to npm (`pnpm add @embedded-idp/react` / `pnpm add @embedded-idp/redirect`), or can be built locally with `pnpm --dir web build`.
+- **Container image**: Prebuilt multi-arch (`linux/amd64`, `linux/arm64`) reference-host images are published to `ghcr.io/ooctoo/rust-embedded-idp` for local trial and integration testing.
 
 ## Quick start
 
@@ -160,8 +158,9 @@ Requires only Docker and Compose v2:
 
 Enter the platform administrator password when prompted, then open
 [http://127.0.0.1:9200/](http://127.0.0.1:9200/) (use `127.0.0.1`, not
-`localhost`, because browser sessions validate exact origin). The script builds
-from source and binds loopback only. See the
+`localhost`, because browser sessions validate exact origin). The script pulls
+the prebuilt `ghcr.io/ooctoo/rust-embedded-idp` image by default (pass `--build`
+to build from source) and binds loopback only. See the
 [Docker quickstart guide](docs/docker-quickstart.md) for persistent volumes and
 restart commands.
 

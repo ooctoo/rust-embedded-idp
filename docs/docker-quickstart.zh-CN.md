@@ -4,8 +4,8 @@
 
 这是 **本机试用与宿主集成** 的参考服务，不是面向公网的生产部署。
 需要 Docker Engine 或 Docker Desktop，以及支持 `up --wait` 的 Docker Compose v2。
-镜像从当前 checkout 构建，不需要本机安装 Rust、Node.js、pnpm 或 PostgreSQL；
-第一次构建需要网络。当前流程不依赖已发布的容器镜像。
+脚本默认从 GHCR 拉取 `ghcr.io/ooctoo/rust-embedded-idp` 预构建镜像（传入 `--build` 或设置
+`IDP_DOCKER_BUILD=1` 可改为从当前 checkout 源码构建），不需要本机安装 Rust、Node.js、pnpm 或 PostgreSQL。
 
 ## 首次启动
 

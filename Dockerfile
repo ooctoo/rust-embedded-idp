@@ -15,6 +15,9 @@ RUN cargo build --release --locked -p embedded-idp-app --bin embedded-idp-app \
     && cargo build --release --locked -p embedded-idp-storage-postgres --example bootstrap_local_postgres
 
 FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/ooctoo/rust-embedded-idp" \
+      org.opencontainers.image.description="Embeddable Rust identity and access control module (reference host)" \
+      org.opencontainers.image.licenses="MIT"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl openssl postgresql-client \
     && rm -rf /var/lib/apt/lists/* \

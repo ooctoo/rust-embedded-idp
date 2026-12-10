@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.0.0 — 2026-12-10
+
+### Platform accounts, tenant governance & hosted login (`tenant_v8`)
+
+- Added V4 global personal accounts and tenant governance (`tenant_v8`): personal portal, zero-tenant registration and email verification, self-service tenant creation, exclusive invite links and fixed-entry registration toggles, email/username rules, ownership transfer, platform account freeze/unfreeze and recovery, tenant login-page branding (draft, preview, publish, rollback), and per-tenant callback allowlist narrowing.
+- Added explicit offline `v4-schema` CLI (`init`, `preflight`, `upgrade`, `check`) to initialize `tenant_v8` or upgrade from `tenant_v7`; startup never runs migrations.
+- Added hosted login (`GET /auth/hosted/authorize`) and the `@embedded-idp/redirect` package (SPA and BFF server helpers) plus `examples/hosted-login-product`.
+
+### Cross-language integration decisions & account security
+
+- Added `POST /integration/v1/decisions` (single-round-trip service authentication, live user-session verification, and up to 100 resource-instance decisions) and `POST /integration/v1/userinfo` / `v2/userinfo` with scoped service credentials (`client_secret_basic`, `private_key_jwt`, `tls_client_auth`) and overlap rotation, plus `examples/http-report-product`.
+- Added self-service account security (session listing/revocation, password change, opt-in password recovery via encrypted transactional email outbox), built-in Argon2id CPU work budgets (`PasswordWorkBudget`), and anonymous login admission controls (`AnonymousLoginBudget`).
+- Added machine-verified OpenAPI 3.1 contracts for integration decisions, OIDC login profiles, and personal/tenant governance.
+
+### Packaging & distribution
+
+- Added prebuilt multi-arch (`linux/amd64`, `linux/arm64`) reference-host container images published to `ghcr.io/ooctoo/rust-embedded-idp` and updated `compose.yaml` / `scripts/docker_quickstart.sh` to pull by default (`--build` to build from source).
+- Prepared `@embedded-idp/react` and `@embedded-idp/redirect` for public npm publishing via GitHub Actions OIDC Trusted Publishing.
+
 ## 3.1.0 — 2026-12-05
 
 - Added opt-in ML-DSA-44 for JWTs and tenant-device proofs, including the native scan example and Web SDK. Defaults remain RS256 and Ed25519. Switching the defaults is planned for 4.0.
