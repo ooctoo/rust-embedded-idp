@@ -5,17 +5,24 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_ref:
+        description: "Published release tag to rebuild on GHCR (for example v4.0.0)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.workflow_run.head_sha }}
+  group: release-${{ github.event.workflow_run.head_sha || inputs.release_ref || github.sha }}
   cancel-in-progress: false
 
 jobs:
   publish:
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -24,6 +31,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
     permissions:
       contents: write
     env:
@@ -32,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.RELEASE_COMMIT }}
           persist-credentials: false
       - name: Validate release intent and existing tag
         id: release
@@ -40,14 +48,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          release_commit="$(git rev-parse HEAD)"
+          [[ "$release_commit" == "$RELEASE_COMMIT" ]]
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           message="$(git log -1 --format=%s)"
           [[ "$message" == "chore(release): publish ${version}" || "$message" == "chore(release): publish ${version} (#"* ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$release_commit" >> "$GITHUB_OUTPUT"
           if gh release view "v$version" --json isDraft,tagName > "$RUNNER_TEMP/existing-release.json" 2> "$RUNNER_TEMP/release-error"; then
             existing_sha="$(gh api "repos/$GH_REPO/git/ref/tags/v$version" --jq .object.sha)"
-            [[ "$existing_sha" == "$RELEASE_COMMIT" ]]
+            [[ "$existing_sha" == "$release_commit" ]]
             python3 -c 'import json,sys; sys.exit(1 if json.load(open(sys.argv[1]))["isDraft"] else 0)' "$RUNNER_TEMP/existing-release.json"
             echo "published=true" >> "$GITHUB_OUTPUT"
           else
@@ -78,6 +89,7 @@ jobs:
       - name: Package and verify release files
         if: steps.release.outputs.published != 'true'
         env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
@@ -89,6 +101,7 @@ jobs:
         if: steps.release.outputs.published != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           CI_RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
@@ -104,54 +117,143 @@ jobs:
           [[ "$(gh api "repos/$GH_REPO/git/ref/tags/v$RELEASE_VERSION" --jq .object.sha)" == "$RELEASE_COMMIT" ]]
           gh release edit "v$RELEASE_VERSION" --draft=false --latest
 
-  publish-ghcr:
-    needs: publish
+  recover-ghcr:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - name: Resolve published release to its source commit
+        id: release
+        env:
+          TAG: ${{ inputs.release_ref }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft or .isPrerelease | not)'
+          commit=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq 'select(.object.type == "commit") | .object.sha')
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  publish-ghcr-image:
+    needs: [publish, recover-ghcr]
+    if: >-
+      !cancelled() && (needs.publish.result == 'success' || needs.recover-ghcr.result == 'success')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            arch: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
     env:
-      RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha }}
-      RELEASE_VERSION: ${{ needs.publish.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.publish.outputs.commit || needs.recover-ghcr.outputs.commit }}
+      RELEASE_VERSION: ${{ needs.publish.outputs.version || needs.recover-ghcr.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.RELEASE_COMMIT }}
           persist-credentials: false
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Compute image tags
+      - name: Compute image name
         id: meta
+        run: |-
+          set -euo pipefail
+          repo_lc="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${repo_lc}" >> "$GITHUB_OUTPUT"
+      - name: Build and push ${{ matrix.platform }} image by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |-
+            org.opencontainers.image.revision=${{ env.RELEASE_COMMIT }}
+            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
+          cache-from: type=gha,scope=ghcr-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=ghcr-${{ matrix.arch }}
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |-
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "$DIGEST" > "$RUNNER_TEMP/digest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghcr-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-ghcr:
+    needs: [publish, recover-ghcr, publish-ghcr-image]
+    if: ${{ !cancelled() && needs.publish-ghcr-image.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_VERSION: ${{ needs.publish.outputs.version || needs.recover-ghcr.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ghcr-digest-*
+          path: ${{ runner.temp }}/digests
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Create and push multi-arch manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |-
           set -euo pipefail
           repo_lc="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${repo_lc}"
           IFS='.' read -r major minor _ <<< "${RELEASE_VERSION}"
-          {
-            echo "tags<<EOF"
-            echo "${image}:${RELEASE_VERSION}"
-            echo "${image}:${major}.${minor}"
-            echo "${image}:${major}"
-            echo "${image}:latest"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: |-
-            org.opencontainers.image.revision=${{ env.RELEASE_COMMIT }}
-            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          digests=()
+          for arch in amd64 arm64; do
+            digest=$(cat "$RUNNER_TEMP/digests/ghcr-digest-$arch/digest")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            digests+=("$image@$digest")
+          done
+          # BuildKit may include provenance descriptors with platform unknown/unknown.
+          platforms='[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+          docker buildx imagetools create --dry-run "${digests[@]}" | jq -e "$platforms"
+          tags=(-t "$image:$RELEASE_VERSION")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [[ "$latest" == "v$RELEASE_VERSION" ]]; then
+              tags+=(-t "$image:$major.$minor" -t "$image:$major" -t "$image:latest")
+            fi
+          fi
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
+          docker buildx imagetools inspect --raw "$image:$RELEASE_VERSION" | jq -e "$platforms"
 
   publish-npm:
     needs: publish
@@ -161,11 +263,12 @@ jobs:
       contents: read
       id-token: write
     env:
+      RELEASE_COMMIT: ${{ needs.publish.outputs.commit }}
       RELEASE_VERSION: ${{ needs.publish.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.RELEASE_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

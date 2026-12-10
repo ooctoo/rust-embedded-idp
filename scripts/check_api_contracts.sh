@@ -8,6 +8,7 @@ generated_scan=$(mktemp)
 generated_integration=$(mktemp)
 generated_personal_governance=$(mktemp)
 trap 'rm -f "$generated" "$generated_oidc" "$generated_device" "$generated_scan" "$generated_integration" "$generated_personal_governance"' EXIT
+cargo build --quiet --locked -p embedded-idp-axum --features openapi --examples
 cargo run --quiet --locked -p embedded-idp-axum --features openapi --example export_openapi > "$generated"
 diff -u docs/api/business-openapi.json "$generated"
 cargo run --quiet --locked -p embedded-idp-axum --features openapi --example export_shared_oidc > "$generated_oidc"

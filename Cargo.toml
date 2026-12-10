@@ -17,3 +17,23 @@ version = "4.0.0"
 license = "MIT"
 publish = false
 repository = "https://github.com/ooctoo/rust-embedded-idp"
+
+# Optimize cryptographic dependencies in dev/test builds while keeping
+# workspace debug assertions and production cryptographic parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.ring]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

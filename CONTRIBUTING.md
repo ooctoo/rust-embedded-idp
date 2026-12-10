@@ -76,7 +76,7 @@ development database configuration.
 
 ## CI quality lanes
 
-Ordinary CI preserves build/static checks and UT in `check`, then runs independent
+Ordinary CI runs build/static checks and unit tests in `check` alongside independent
 `integration` and `e2e` jobs on Ubuntu 24.04 x64. The latter use disposable
 PostgreSQL 18.6 and synthetic identities; no development `.env` is loaded.
 The legacy N2 workflow and its exhaustive UI orchestration have been retired.
@@ -84,7 +84,7 @@ Selected unique regression contracts are represented in the six critical E2E
 groups; full page and configuration-matrix coverage is no longer a recurring
 acceptance guarantee. See the [coverage map](docs/ci-quality-coverage.md) and
 [retirement mapping](docs/n2-retirement-plan-and-mapping.md). Production
-configuration, images and deployment belong to downstream repositories.
+configuration and deployment belong to downstream repositories.
 
 After installing Web dependencies, prepare the pinned database image explicitly:
 
@@ -94,8 +94,10 @@ scripts/run_ci_integration.sh --output-dir /tmp/idp-integration-new-run
 ```
 
 The integration entry builds Web and invokes the existing live Postgres tests
-with generated private configuration. It requires all eleven live targets to execute
-with nonzero passes, no ignored cases and confirmed resource cleanup.
+with generated private configuration. It requires all twelve live targets to execute
+with nonzero passes, no ignored cases and confirmed resource cleanup. The summary
+records Web build time, Cargo's reported build times (storage, then app), and the
+duration reported by each test binary when available.
 
 For the six critical browser groups, install the existing locked test tools with
 Node 22.23.4 / pnpm 10.30.1, then build the reference host and fixture tool:
@@ -131,9 +133,16 @@ workspace, lockfile and Web package versions, dates the latest changelog entry,
 and adds `docs/releases/X.Y.Z.md`. Merge it with the same squash commit title.
 The Release workflow waits for the entire main-branch CI run to succeed, checks
 out that exact tested commit, builds the Web outputs, and creates a source tag
-and GitHub Release with a Web archive and SHA-256 file. Ordinary commits and
-pull-request CI runs cannot publish. Package registries and production deployment
-are not part of this workflow.
+and GitHub Release with a Web archive and SHA-256 file. It then publishes the
+React and redirect packages to npm using OIDC and builds a GHCR image for
+Linux amd64 and arm64. Automatic releases tag the image with the full version;
+the current latest GitHub Release also receives the major.minor, major and
+`latest` image tags.
+
+To rebuild only the image for an existing published release, run `Release` from
+`main` with `release_ref` set to its tag (for example, `v4.0.0`). This updates
+only the full-version image tag. It does not create a GitHub Release, publish
+npm packages or move floating image tags.
 
 The archive includes `embedded/package.json` and `embedded/dist`, plus
 `management`, `scan-code` and a per-file SHA-256 manifest pinned to the source

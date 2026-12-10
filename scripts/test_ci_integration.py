@@ -79,6 +79,7 @@ class IntegrationRunnerTests(unittest.TestCase):
         self.write_executable("cargo", "#!/bin/bash\n"
                               "printf 'test URI: %s\\n' \"$EMBEDDED_IDP_TEST_PG_CONNECTION_URI\"\n"
                               "if [[ \"${FAKE_CARGO_NO_SUMMARIES:-0}\" != 1 ]]; then\n"
+                              "  echo '    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 02.5s'\n"
                               "  if [[ \"$*\" == *\' --lib \'* && \"${FAKE_CARGO_SKIP_MIGRATION:-0}\" != 1 ]]; then\n"
                               f"    echo 'test {ci.CREDENTIAL_MIGRATION_TEST} ... ok'\n"
                               "    echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;'\n"
@@ -137,6 +138,9 @@ class IntegrationRunnerTests(unittest.TestCase):
         self.assertEqual(evidence["status"], "passed")
         self.assertEqual(evidence["cleanup"], "confirmed")
         self.assertEqual(len(evidence["testTargets"]), 12)
+        self.assertTrue(all(target["durationSeconds"] == 0.01 for target in evidence["testTargets"]))
+        self.assertGreaterEqual(evidence["liveBuildTimings"]["webSeconds"], 0)
+        self.assertEqual(evidence["liveBuildTimings"]["cargoSeconds"], [62.5, 62.5])
         self.assertTrue(all(target["passed"] > 0 and target["ignored"] == 0 for target in evidence["testTargets"]))
         self.assertTrue(evidence["sourceSha"])
         self.assertTrue(evidence["postgresImageId"])
