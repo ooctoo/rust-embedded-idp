@@ -54,7 +54,8 @@ CREDENTIAL_MIGRATION_TEST = (
     "upgrade_existing_decision_services_preserves_credentials_without_user_info_access"
 )
 SUMMARY_PATTERN = re.compile(
-    r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;",
+    r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;"
+    r"(?: \d+ measured; \d+ filtered out; finished in (\d+(?:\.\d+)?)s)?",
     re.MULTILINE,
 )
 
@@ -88,6 +89,7 @@ class Runner:
         self.source_sha: str | None = None
         self.runtime: dict[str, str | bool] = {}
         self.test_summaries: list[dict] = []
+        self.live_build_timings: dict = {}
         self.credential_migration = "not_run"
         self.live_failure_diagnostics: list[dict] = []
         self.cleaning_up = False
@@ -370,6 +372,7 @@ class Runner:
                 "passed": int(match.group(2)),
                 "failed": int(match.group(3)),
                 "ignored": int(match.group(4)),
+                **({"durationSeconds": float(match.group(5))} if match.group(5) else {}),
             })
         return summaries
 
@@ -474,6 +477,13 @@ class Runner:
                         timeout=COMMAND_TIMEOUT_SECONDS,
                     )
                     self.test_summaries = self.parse_test_summaries(test_output)
+                    web = re.search(r"^live postgres web build seconds: (\d+)$", test_output, re.MULTILINE)
+                    if web:
+                        self.live_build_timings["webSeconds"] = int(web[1])
+                    # Cargo prints a build duration before running each package's live targets.
+                    builds = re.findall(r"^\s*Finished `test` profile [^\n]* in (?:(\d+)m )?(\d+(?:\.\d+)?)s$",
+                                        test_output, re.MULTILINE)
+                    self.live_build_timings["cargoSeconds"] = [int(m or 0) * 60 + float(s) for m, s in builds]
                     if code != 0:
                         self.live_failure_diagnostics = self.parse_live_failure_diagnostics(test_output)
                         self.fail(f"existing live Postgres checks failed (exit {code})")
@@ -535,6 +545,7 @@ class Runner:
             "sourceSha": self.source_sha,
             "runtime": self.runtime,
             "testTargets": self.test_summaries,
+            "liveBuildTimings": self.live_build_timings,
             "credentialMigration": self.credential_migration,
             "liveFailureDiagnostics": self.live_failure_diagnostics,
             "multiTenantBrowser": self.browser_status,
