@@ -81,7 +81,7 @@
 
 按提示设置密码后，脚本会从源码构建镜像、启动隔离的 PostgreSQL、初始化 Schema 并创建平台管理员。打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/) 进入管理后台（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。
 
-自定义端口、持久卷与日常启停见 [Docker 启动指南](docker-quickstart.md)。
+自定义端口、持久卷与日常启停见 [Docker 启动指南](docker-quickstart.zh-CN.md)。
 
 ### 方式二：完整 V4 本机体验
 
@@ -95,7 +95,7 @@ docker pull axllent/mailpit:v1.27.8
 python3 -B scripts/run_v4_experience.py --pg-container pg
 ```
 
-操作步骤及 `tenant_v7 -> tenant_v8` 存量升级演练见 [V4 本地体验指南](v4-local-experience.md)。
+操作步骤及 `tenant_v7 -> tenant_v8` 存量升级演练见 [V4 本地体验指南](v4-local-experience.zh-CN.md)。
 
 ---
 
@@ -278,7 +278,7 @@ let app = with_abuse_admission(
 );
 ```
 
-宿主负责注入数据库配置、签名密钥、邮件提供商（启用注册/恢复邮件时）、`/oidc/authorize` 的可信主体解析以及设备准入策略。完整契约见[宿主集成说明](host-integration-v1.md)，完整可运行工程见 [`examples/no-tenant-host`](../examples/no-tenant-host/README.md) 与 [`examples/tenant-host`](../examples/tenant-host/README.md)。
+宿主负责注入数据库配置、签名密钥、邮件提供商（启用注册/恢复邮件时）、`/oidc/authorize` 的可信主体解析以及设备准入策略。完整契约见[宿主集成说明](host-integration-v1.md)，完整可运行工程见 [`examples/no-tenant-host`](../examples/no-tenant-host/README.zh-CN.md) 与 [`examples/tenant-host`](../examples/tenant-host/README.zh-CN.md)。
 
 ### 模块路由根路径
 
@@ -293,7 +293,7 @@ let app = with_abuse_admission(
 | `/admin` | 管理认证与管理 API（可独立挂载、嵌套至 `/api/admin`，或省略） |
 | `/integration/v1/decisions`、`/integration/v1/userinfo`、`/integration/v2/userinfo` | 服务凭证联合鉴权与用户信息查询（可选挂载） |
 
-完整路径清单见[路由清单](api/route-inventory.md)与 [OpenAPI 3.1 合同索引](api/README.md)。
+完整路径清单见[路由清单](api/route-inventory.md)与 [OpenAPI 3.1 合同索引](api/README.zh-CN.md)。SPA/BFF 托管登录及原生/桌面 OIDC 回调示例见 [`examples/hosted-login-product`](../examples/hosted-login-product/README.zh-CN.md) 与[原生与桌面登录回调登记](oidc-native-login-examples.zh-CN.md)。
 
 ---
 
@@ -409,7 +409,7 @@ Content-Type: application/json
 
 服务凭证在租户管理台的**应用凭证**页面（或 `/admin/integration/services`）创建；明文密钥仅首次签发时展示一次，轮换支持最长 24 小时重叠窗口（`overlap_seconds`）以实现零停机切换。
 
-详见[联合鉴权详细设计](integration-decisions-design.md)、[OpenAPI 3.1 合同](api/integration-decisions-openapi.json)与 Node.js 22 示例 [`examples/http-report-product`](../examples/http-report-product/README.md)。
+详见[联合鉴权详细设计](integration-decisions-design.zh-CN.md)、[OpenAPI 3.1 合同](api/integration-decisions-openapi.json)与 Node.js 22 示例 [`examples/http-report-product`](../examples/http-report-product/README.zh-CN.md)。
 
 ---
 
@@ -479,7 +479,7 @@ export function PermissionSettings({
 }
 ```
 
-`@embedded-idp/react/admin` 同时导出 `TenantMemberDirectory` 与 `TenantMemberActions`，用于在宿主控制台中嵌入租户成员目录与成员操作。Cookie 恢复、跨标签页同步与 `beforeSessionChange` 钩子详见[React 集成说明](react-ui-integration-design.md)。
+`@embedded-idp/react/admin` 同时导出 `TenantMemberDirectory` 与 `TenantMemberActions`，用于在宿主控制台中嵌入租户成员目录与成员操作。Cookie 恢复、跨标签页同步与 `beforeSessionChange` 钩子详见[React 集成说明](react-ui-integration-design.zh-CN.md)。
 
 ---
 
@@ -501,10 +501,10 @@ export function PermissionSettings({
 设备证明绑定 HTTP 方法、含外层前缀的外部路径、原始请求字节、租户、audience，扫码流程还额外绑定由服务端入口配置派生的 `scan-context-sha256`。
 
 自助 React 组件与客户端（A04-A 至 A04-D）均由 `@embedded-idp/react` 导出：
-[A04-A（列表/详情/解绑）](a04-a-integration.md)、
-[A04-B（设备注册）](a04-b-integration.md)、
-[A04-C（密钥轮换）](a04-c-integration.md)、
-[A04-D（扫码登录）](a04-d-integration.md)。
+[A04-A（列表/详情/解绑）](a04-a-integration.zh-CN.md)、
+[A04-B（设备注册）](a04-b-integration.zh-CN.md)、
+[A04-C（密钥轮换）](a04-c-integration.zh-CN.md)、
+[A04-D（扫码登录）](a04-d-integration.zh-CN.md)。
 
 ---
 
@@ -547,7 +547,7 @@ export EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM=ML-DSA-44
 | 来源 | 目标 | 升级方式 |
 | --- | --- | --- |
 | `tenant_v2` | `tenant_v3` | 离线显式映射脚本（`scripts/migrate_business_scope.sql`），见[业务授权设计](business-domain-authorization-design-v1.md) |
-| `tenant_v3 / v4 / v5` | `tenant_v6` | 分步离线升级，见[扫码登录升级手册](device-scan-login-upgrade.md) |
+| `tenant_v3 / v4 / v5` | `tenant_v6` | 分步离线升级，见[扫码登录升级手册](device-scan-login-upgrade.zh-CN.md) |
 | `tenant_v6` | `tenant_v7` | 不支持原地升级；启用 ML-DSA-44 设备证明须初始化全新 `tenant_v7` Schema |
 | `tenant_v7` | `tenant_v8`（V4） | 保留设备 PQC 数据直接升级：依次执行 `embedded-idp-app v4-schema preflight` → `upgrade` → `check`（空库直接 `v4-schema init`），见 [V4 治理实施方案](platform-account-tenant-governance-plan.md) |
 

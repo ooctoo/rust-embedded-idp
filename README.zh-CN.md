@@ -85,7 +85,7 @@ flowchart LR
 ./scripts/docker_quickstart.sh admin@example.test
 ```
 
-按提示设置平台管理员密码，再打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/)（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。脚本从源码构建，默认仅监听回环地址。持久卷与重启方式见 [Docker 启动指南](docs/docker-quickstart.md)。
+按提示设置平台管理员密码，再打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/)（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。脚本从源码构建，默认仅监听回环地址。持久卷与重启方式见 [Docker 启动指南](docs/docker-quickstart.zh-CN.md)。
 
 ### 方式二：完整 V4 本机体验（个人门户、租户治理、品牌与报告产品）
 
@@ -99,7 +99,7 @@ docker pull axllent/mailpit:v1.27.8
 python3 -B scripts/run_v4_experience.py --pg-container pg
 ```
 
-操作流程、存量 `tenant_v7 -> tenant_v8` 认领演练及浏览器验收命令见 [V4 本地体验指南](docs/v4-local-experience.md)。
+操作流程、存量 `tenant_v7 -> tenant_v8` 认领演练及浏览器验收命令见 [V4 本地体验指南](docs/v4-local-experience.zh-CN.md)。
 
 ## 本地开发
 
@@ -161,7 +161,7 @@ unset ADMIN_PASSWORD
 
 独立部署或非 Rust 产品后端以限定范围的服务凭证（`Authorization: Bearer <service_credential>`）调用 `POST /integration/v1/decisions`，在 JSON 请求体中传入用户业务令牌（`subject_token`），单次往返可批量裁决最多 100 项资源实例。IdP 统一校验服务凭证、已登记的 `(business_id, token_profile)` 范围、用户实时会话和有效授权；产品继续掌控业务数据与查询路径。
 
-见[联合鉴权详细设计](docs/integration-decisions-design.md)、[OpenAPI 3.1 合同](docs/api/integration-decisions-openapi.json)与 [Node 22 报告产品示例](examples/http-report-product/README.md)。
+见[联合鉴权详细设计](docs/integration-decisions-design.zh-CN.md)、[OpenAPI 3.1 合同](docs/api/integration-decisions-openapi.json)与 [Node 22 报告产品示例](examples/http-report-product/README.zh-CN.md)。
 
 ## 后量子签名（可选）
 
@@ -178,9 +178,10 @@ ML-DSA-44 保护签名真实性，不加密 JWT 内容，也不等价于后量�
 
 | 示例 | 展示内容 |
 | --- | --- |
-| [`examples/no-tenant-host`](examples/no-tenant-host/README.md) | `disabled` 模式：Axum 业务宿主嵌入 IdP 路由、`@embedded-idp/react` 与进程内 `AuthorizationService::check` |
-| [`examples/tenant-host`](examples/tenant-host/README.md) | `enabled` 模式：固定/选择租户双流程、租户数据隔离、授权过滤列表与 `@embedded-idp/react/admin` |
-| [`examples/http-report-product`](examples/http-report-product/README.md) | 非 Rust（Node.js 22）产品后端通过 `POST /integration/v1/decisions` 与服务凭证鉴权，不连 IdP 数据库 |
+| [`examples/no-tenant-host`](examples/no-tenant-host/README.zh-CN.md) | `disabled` 模式：Axum 业务宿主嵌入 IdP 路由、`@embedded-idp/react` 与进程内 `AuthorizationService::check` |
+| [`examples/tenant-host`](examples/tenant-host/README.zh-CN.md) | `enabled` 模式：固定/选择租户双流程、租户数据隔离、授权过滤列表与 `@embedded-idp/react/admin` |
+| [`examples/http-report-product`](examples/http-report-product/README.zh-CN.md) | 非 Rust（Node.js 22）产品后端通过 `POST /integration/v1/decisions` 与服务凭证鉴权，不连 IdP 数据库 |
+| [`examples/hosted-login-product`](examples/hosted-login-product/README.zh-CN.md) | 托管登录（`GET /auth/hosted/authorize`）：`@embedded-idp/redirect`（SPA）与 `@embedded-idp/redirect/server`（BFF） |
 
 ## 边界与非目标
 
@@ -209,12 +210,13 @@ Live PostgreSQL 测试需要设置 `EMBEDDED_IDP_TEST_PG_CONNECTION_URI` 并使�
 
 - [用户手册（中文）](docs/user-guide.zh-CN.md) / [User guide (EN)](docs/user-guide.md)
 - [与 Logto 的功能对比](docs/comparison-logto.zh-CN.md) / [Comparison with Logto](docs/comparison-logto.md)
-- [V4 本地体验指南](docs/v4-local-experience.md) · [V4 平台账号与租户治理实施方案](docs/platform-account-tenant-governance-plan.md)
+- [Docker 启动指南](docs/docker-quickstart.zh-CN.md) · [V4 本地体验指南](docs/v4-local-experience.zh-CN.md) · [V4 平台账号与租户治理实施方案](docs/platform-account-tenant-governance-plan.md)
 - [宿主集成说明](docs/host-integration-v1.md) · [参考宿主指南](docs/standalone-app-v1.md)
-- [租户、角色与权限设计](docs/tenant-role-permission-design-v1.md) · [产品后端联合鉴权设计](docs/integration-decisions-design.md)
-- [扫码授权设备登录设计](docs/device-scan-login-design-v1.md) · [后量子签名](docs/post-quantum-signatures.md)
-- [生产安全要求](docs/rust-embedded-idp-production-security-delivery-v2.md)
-- [API 合同索引（OpenAPI 3.1）](docs/api/README.md)
+- [产品后端联合鉴权设计](docs/integration-decisions-design.zh-CN.md) · [React 管理与嵌入组件](docs/react-ui-integration-design.zh-CN.md)
+- [原生与桌面登录回调登记](docs/oidc-native-login-examples.zh-CN.md) · [后量子签名](docs/post-quantum-signatures.md)
+- [设备与扫码登录升级手册](docs/device-scan-login-upgrade.zh-CN.md) · [生产安全要求](docs/rust-embedded-idp-production-security-delivery-v2.md)
+- [API 合同索引（OpenAPI 3.1）](docs/api/README.zh-CN.md)
+- [租户、角色与权限设计](docs/tenant-role-permission-design-v1.md) · [扫码授权设备登录设计](docs/device-scan-login-design-v1.md)
 - [贡献指南](CONTRIBUTING.md) | [安全政策](SECURITY.md) | [变更日志](CHANGELOG.md)
 
 ## 许可证

@@ -282,6 +282,7 @@ more than RSA-3072); size reverse-proxy header limits accordingly. See the
 | [`examples/no-tenant-host`](examples/no-tenant-host/README.md) | `disabled` mode: Axum business host embedding IdP routes, `@embedded-idp/react`, and in-process `AuthorizationService::check` |
 | [`examples/tenant-host`](examples/tenant-host/README.md) | `enabled` mode: fixed & choose-tenant flows, per-tenant report isolation, authorization-filtered listing, and `@embedded-idp/react/admin` |
 | [`examples/http-report-product`](examples/http-report-product/README.md) | Non-Rust (Node.js 22) backend calling `POST /integration/v1/decisions` with scoped service credentials, zero IdP DB access |
+| [`examples/hosted-login-product`](examples/hosted-login-product/README.md) | Hosted login (`GET /auth/hosted/authorize`) via `@embedded-idp/redirect` (SPA) and `@embedded-idp/redirect/server` (BFF) |
 
 ## Scope and boundaries
 
@@ -316,12 +317,13 @@ against a disposable database; see [CI quality lanes](CONTRIBUTING.md#ci-quality
 
 - [User guide (EN)](docs/user-guide.md) / [用户手册 (中文)](docs/user-guide.zh-CN.md)
 - [Comparison with Logto](docs/comparison-logto.md) / [与 Logto 的功能对比](docs/comparison-logto.zh-CN.md)
-- [V4 local experience](docs/v4-local-experience.md) & [V4 platform account & tenant governance plan](docs/platform-account-tenant-governance-plan.md)
+- [Docker quickstart](docs/docker-quickstart.md) & [V4 local experience](docs/v4-local-experience.md)
 - [Host integration guide](docs/host-integration-v1.md) & [Standalone reference host](docs/standalone-app-v1.md)
-- [Tenant, role, and permission design](docs/tenant-role-permission-design-v1.md) & [Integration decisions design](docs/integration-decisions-design.md)
-- [Device scan login design](docs/device-scan-login-design-v1.md) & [Post-quantum signatures](docs/post-quantum-signatures.md)
-- [Production security requirements](docs/rust-embedded-idp-production-security-delivery-v2.md)
+- [Integration decisions design](docs/integration-decisions-design.md) & [React UI integration](docs/react-ui-integration-design.md)
+- [Native & desktop OIDC callbacks](docs/oidc-native-login-examples.md) & [Post-quantum signatures](docs/post-quantum-signatures.md)
+- [Device & scan-login upgrade guide](docs/device-scan-login-upgrade.md) & [Production security requirements](docs/rust-embedded-idp-production-security-delivery-v2.md)
 - [API contract index (OpenAPI 3.1)](docs/api/README.md)
+- Deep-dive design specs (Chinese): [V4 platform account & tenant governance plan](docs/platform-account-tenant-governance-plan.md), [Tenant, role, and permission design](docs/tenant-role-permission-design-v1.md), [Device scan login design](docs/device-scan-login-design-v1.md)
 - [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md) | [Changelog](CHANGELOG.md)
 
 ## License

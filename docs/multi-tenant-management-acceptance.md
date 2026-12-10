@@ -79,7 +79,7 @@ Runner 只访问夹具的本机地址；合成凭据通过标准输入传递，�
 
 ## 同一浏览器中的双管理入口
 
-构建 [宿主示例](react-ui-integration-design.md#宿主嵌入租户成员目录) 并启用同页的
+构建 [宿主示例](react-ui-integration-design.zh-CN.md#宿主嵌入租户成员目录) 并启用同页的
 Playwright 验收。额外设置 `IDP_DUAL_MANAGEMENT_BROWSER=1` 后，夹具会在同一个
 临时 schema 上启动两个显式配置的参考进程：平台 `Fixed(0)` 使用独立管理客户端与
 `/platform-api`；租户 `Choose` 使用 `/api`。两个入口故意共用回环主机名、分开端口，

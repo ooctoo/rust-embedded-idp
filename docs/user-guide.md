@@ -350,8 +350,11 @@ prefix (for example, `embedded-idp-app` nests `/admin` under `/api`, exposing
 | `/admin` | Management auth & admin APIs (mount separately, nest under `/api/admin`, or omit) |
 | `/integration/v1/decisions`, `/integration/v1/userinfo`, `/integration/v2/userinfo` | Scoped service-credential authorization decisions & userinfo (opt-in) |
 
-See the full [route inventory](api/route-inventory.md) and
-[OpenAPI 3.1 contract index](api/README.md).
+See the full [route inventory (Chinese)](api/route-inventory.md) and
+[OpenAPI 3.1 contract index](api/README.md). For SPA/BFF hosted login and
+native/desktop OIDC callbacks, see
+[`examples/hosted-login-product`](../examples/hosted-login-product/README.md)
+and [native login callback examples](oidc-native-login-examples.md).
 
 ---
 
@@ -366,8 +369,9 @@ See the full [route inventory](api/route-inventory.md) and
 Open the reference host root URL (e.g. `http://127.0.0.1:9200/`) and sign in
 with the platform administrator credentials from bootstrap.
 
-- In `enabled` mode, platform administrators operate in domain `0` (**租户管理**,
-  **账号安全**, **客户端管理**, **平台审计**).
+- In `enabled` mode, platform administrators operate in domain `0`
+  (**Tenants (`租户管理`)**, **Account security (`账号安全`)**,
+  **Clients (`客户端管理`)**, **Platform audit (`平台审计`)**).
 - Tenant owners and tenant admins sign into their tenant console, where the
   tenant selector lists only tenants they are authorized to administer.
 
@@ -673,10 +677,10 @@ explicit procedure for your path:
 
 | From | To | Procedure |
 | --- | --- | --- |
-| `tenant_v2` | `tenant_v3` | Explicit offline mapping (`scripts/migrate_business_scope.sql`); see [business authorization design](business-domain-authorization-design-v1.md) |
+| `tenant_v2` | `tenant_v3` | Explicit offline mapping (`scripts/migrate_business_scope.sql`); see [business authorization design (Chinese)](business-domain-authorization-design-v1.md) |
 | `tenant_v3 / v4 / v5` | `tenant_v6` | Stepwise offline upgrade; see [device scan-login upgrade](device-scan-login-upgrade.md) |
 | `tenant_v6` | `tenant_v7` | No in-place upgrade; initialize a fresh `tenant_v7` schema for ML-DSA-44 device proofs |
-| `tenant_v7` | `tenant_v8` (V4) | Direct upgrade preserving device PQC data via `embedded-idp-app v4-schema preflight` → `upgrade` → `check` (or `v4-schema init` on an empty database); see [V4 governance plan](platform-account-tenant-governance-plan.md) |
+| `tenant_v7` | `tenant_v8` (V4) | Direct upgrade preserving device PQC data via `embedded-idp-app v4-schema preflight` → `upgrade` → `check` (or `v4-schema init` on an empty database); see [V4 governance plan (Chinese)](platform-account-tenant-governance-plan.md) |
 
 Always back up before upgrading, stop all writers during maintenance windows,
 and verify on a production-like copy before cutover.
