@@ -664,7 +664,8 @@ fn shared_oidc_contract_is_current_complete_and_separate_from_business_entries()
     assert!(host.contains(r#"vec!["openid", "profile", "email"]"#));
     assert!(host.contains(".is_some_and(|i| i.enforce_user_grants)"));
     assert_eq!(
-        value["components"]["schemas"]["Discovery"]["properties"]["scopes_supported"]["items"]["enum"],
+        value["components"]["schemas"]["Discovery"]["properties"]["scopes_supported"]["items"]
+            ["enum"],
         json!(["openid", "profile", "email", "integration.entitlements"])
     );
     for key_fields in [
