@@ -115,6 +115,7 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         await button(statusDialog, "暂停成员").click();
         const stale = page.getByRole("dialog", { name: "确认暂停成员", exact: true });
         await stale.waitFor();
+        await page.waitForFunction(() => document.activeElement?.closest(".ant-modal-footer") !== null);
         const beforeSwitch = writes;
         await selectTarget(other);
         await stale.waitFor({ state: "hidden" });

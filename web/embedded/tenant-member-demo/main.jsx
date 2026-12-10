@@ -72,9 +72,12 @@ function Example() {
       <button disabled={restoring}>管理登录</button>
     </form>}
     {state.selecting && products.map(id => <button key={id} onClick={() => void run(() => client.selectTenant(id))}>进入 {id}</button>)}
-    <label htmlFor="demo-target">宿主目标租户</label>
-    <Select id="demo-target" virtual={false} value={tenant} options={products.map(value => ({value, label: value}))}
-      onChange={value => {setChoice(undefined); setDetail(undefined); setTenant(value);}} />
+    <div style={{ position: "sticky", top: 0, zIndex: 2000 }}>
+      <label htmlFor="demo-target">宿主目标租户</label>
+      <Select id="demo-target" virtual={false} value={tenant} options={products.map(value => ({value, label: value}))}
+        getPopupContainer={trigger => trigger.parentElement}
+        onChange={value => {setChoice(undefined); setDetail(undefined); setTenant(value);}} />
+    </div>
     <TenantMemberDirectory client={client} tenant={tenant} refreshKey={refreshKey} renderMemberActions={member => <>
       <button aria-label={"选择 " + member.email} onClick={() => setChoice({
         tenant, session: session?.session_id, account: member.account_id,
