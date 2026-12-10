@@ -3,8 +3,13 @@ set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+build_from_source="${IDP_DOCKER_BUILD:-0}"
+if [[ "${1:-}" == "--build" ]]; then
+    build_from_source=1
+    shift
+fi
 if [[ $# != 1 || -z "$1" ]]; then
-    echo "Usage: scripts/docker_quickstart.sh ADMIN_EMAIL (password prompted, or one line on stdin)" >&2
+    echo "Usage: scripts/docker_quickstart.sh [--build] ADMIN_EMAIL (password prompted, or one line on stdin)" >&2
     exit 2
 fi
 docker compose -f compose.yaml version >/dev/null
@@ -24,7 +29,11 @@ if [[ ! -e "$config" ]]; then
     trap - EXIT HUP INT TERM
 fi
 
-docker compose -f compose.yaml build idp </dev/null
+if [[ "$build_from_source" == "1" ]]; then
+    docker compose -f compose.yaml build idp </dev/null
+else
+    docker compose -f compose.yaml pull idp </dev/null
+fi
 docker compose -f compose.yaml up -d --wait --wait-timeout 90 db </dev/null
 if [[ -t 0 ]]; then
     printf 'Choose the platform administrator password: ' >&2

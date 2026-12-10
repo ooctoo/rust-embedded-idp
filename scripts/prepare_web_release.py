@@ -31,7 +31,7 @@ def prepare(root: Path, version: str, commit: str, output: Path) -> Path:
     cargo = tomllib.loads((root / "Cargo.toml").read_text())
     if cargo["workspace"]["package"]["version"] != version:
         raise ValueError("Rust workspace version does not match the release")
-    for path in ("web/package.json", "web/embedded/package.json"):
+    for path in ("web/package.json", "web/embedded/package.json", "web/redirect/package.json"):
         if json.loads((root / path).read_text())["version"] != version:
             raise ValueError(f"package version mismatch: {path}")
     lock = tomllib.loads((root / "Cargo.lock").read_text())

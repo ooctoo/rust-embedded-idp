@@ -9,6 +9,8 @@ if [[ -e .local/docker/db.env ]]; then
 fi
 export COMPOSE_PROJECT_NAME="idp-docker-smoke-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 export IDP_DOCKER_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+export IDP_DOCKER_BUILD=1
+export IDP_DOCKER_IMAGE="rust-embedded-idp-smoke:local"
 test_dir="$(mktemp -d)"
 cleanup() {
     status=$?

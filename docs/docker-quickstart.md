@@ -4,10 +4,10 @@
 
 This setup runs the reference host for **local trial and host integration**; it
 is not a public production deployment. It requires Docker Engine or Docker
-Desktop and Docker Compose v2 with `up --wait`. The image is built from the
-current checkout, so no local Rust, Node.js, pnpm, or PostgreSQL installation
-is required; the first build requires network access. No prebuilt container
-image is needed.
+Desktop and Docker Compose v2 with `up --wait`. By default the script pulls the
+prebuilt `ghcr.io/ooctoo/rust-embedded-idp` image from GHCR (pass `--build` or
+set `IDP_DOCKER_BUILD=1` to build from the current checkout instead), so no
+local Rust, Node.js, pnpm, or PostgreSQL installation is required.
 
 ## First start
 

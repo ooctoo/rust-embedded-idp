@@ -1,9 +1,22 @@
 {
   "name": "@embedded-idp/react",
   "version": "4.0.0",
-  "private": true,
+  "description": "Embeddable React identity, device self-service, scan login, account security, and admin directory components for rust-embedded-idp",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ooctoo/rust-embedded-idp.git",
+    "directory": "web/embedded"
+  },
+  "homepage": "https://github.com/ooctoo/rust-embedded-idp#readme",
+  "bugs": {
+    "url": "https://github.com/ooctoo/rust-embedded-idp/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
-  "files": ["dist"],
+  "files": ["dist", "README.md", "LICENSE"],
   "exports": {
     ".": { "types": "./dist/types/index.d.ts", "import": "./dist/embedded-idp.js" },
     "./style.css": "./dist/embedded-idp.css",
