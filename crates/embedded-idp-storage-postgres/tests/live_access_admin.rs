@@ -806,6 +806,78 @@ fn concurrent_last_tenant_security_admin_revocation_keeps_one_effective_admin() 
     assert_eq!(client.query_one(&format!("select count(*) from {}.access_role_bindings b join {}.access_roles r on r.tenant_id=b.tenant_id and r.id=b.role_id where b.tenant_id='t1' and r.kind='tenant_security_admin'", db.schema(), db.schema()), &[]).unwrap().get::<_, i64>(0), 1);
 }
 
+#[test]
+#[ignore = "requires explicit EMBEDDED_IDP_TEST_PG_CONNECTION_URI"]
+fn legacy_schema_tenant_restore_and_member_status_writes_remain_supported() {
+    let db = Db::new(TenancyMode::Enabled);
+    let service = db.service();
+    let context = || db.context(db.actor_session.to_string());
+
+    service
+        .execute(
+            context(),
+            db.command(AccessAdminMutation::UpdateTenant {
+                name: "Tenant 1".into(),
+                status: TenantStatus::Suspended,
+                allow_registration: true,
+                expected_version: 1,
+            }),
+        )
+        .unwrap();
+    service
+        .execute(
+            context(),
+            db.command(AccessAdminMutation::UpdateTenant {
+                name: "Tenant 1".into(),
+                status: TenantStatus::Active,
+                allow_registration: true,
+                expected_version: 2,
+            }),
+        )
+        .unwrap();
+    service
+        .execute(
+            context(),
+            db.command(AccessAdminMutation::SetMemberStatus {
+                subject_id: db.member.to_string(),
+                status: MembershipStatus::Suspended,
+                expected_version: 1,
+            }),
+        )
+        .unwrap();
+    service
+        .execute(
+            context(),
+            db.command(AccessAdminMutation::SetMemberStatus {
+                subject_id: db.member.to_string(),
+                status: MembershipStatus::Active,
+                expected_version: 2,
+            }),
+        )
+        .unwrap();
+
+    let mut client = db.adapter.connect().unwrap();
+    let tenant = client
+        .query_one(
+            &format!(
+                "select status,version from {}.access_tenants where id='t1'",
+                db.schema()
+            ),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(tenant.get::<_, &str>(0), "active");
+    assert_eq!(tenant.get::<_, i64>(1), 3);
+    let member = client
+        .query_one(
+            &format!("select status,version from {}.access_memberships where tenant_id='t1' and account_id=$1", db.schema()),
+            &[&db.member],
+        )
+        .unwrap();
+    assert_eq!(member.get::<_, &str>(0), "active");
+    assert_eq!(member.get::<_, i64>(1), 3);
+}
+
 #[path = "access_admin/devices.rs"]
 mod devices;
 
@@ -869,5 +941,7 @@ mod recovery_start;
 #[path = "access_admin/recovery_completion.rs"]
 mod recovery_completion;
 
+#[path = "access_admin/integration_credentials.rs"]
+mod integration_credentials;
 #[path = "access_admin/security_outbox.rs"]
 mod security_outbox;

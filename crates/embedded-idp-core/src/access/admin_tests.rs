@@ -24,6 +24,9 @@ struct Data {
     tenants: BTreeMap<String, Tenant>,
     tenant_versions: BTreeMap<String, u64>,
     memberships: Vec<TenantMembership>,
+    governance: Vec<TenantGovernanceRecord>,
+    governance_receipts: Vec<GovernanceRequestReceipt>,
+    authentication_states: BTreeMap<String, AccountAuthenticationState>,
     roles: Vec<AccessRoleRecord>,
     bindings: Vec<RoleBinding>,
     permissions: BTreeMap<PermissionKey, PermissionDefinition>,
@@ -35,6 +38,7 @@ struct Data {
     lock_clock: Option<Arc<AtomicU64>>,
     locked: bool,
     session_expires_at: SystemTime,
+    recent_authentication: bool,
 }
 #[derive(Clone)]
 struct Store(Arc<Mutex<Data>>);
@@ -249,6 +253,17 @@ fn seeded() -> Store {
         tenants,
         tenant_versions,
         memberships,
+        governance: ["t1", "t2"]
+            .into_iter()
+            .map(|tenant_id| TenantGovernanceRecord {
+                tenant_id: tenant_id.into(),
+                state: TenantGovernanceState::Owned,
+                owner_subject_id: Some("u1".into()),
+                version: 1,
+            })
+            .collect(),
+        governance_receipts: vec![],
+        authentication_states: BTreeMap::new(),
         roles,
         bindings,
         permissions,
@@ -260,6 +275,7 @@ fn seeded() -> Store {
         lock_clock: None,
         locked: false,
         session_expires_at: UNIX_EPOCH + Duration::from_secs(2000),
+        recent_authentication: true,
     })))
 }
 fn service(store: Store) -> (CoreAccessAdminService<Store, FixedClock, SeqIds>, Store) {
@@ -268,6 +284,148 @@ fn service(store: Store) -> (CoreAccessAdminService<Store, FixedClock, SeqIds>, 
         CoreAccessAdminService::new(TenancyMode::Enabled, c, store.clone(), FixedClock, SeqIds),
         store,
     )
+}
+
+#[test]
+fn owner_transfer_is_versioned_and_idempotent_and_preserves_admin_membership() {
+    let (svc, store) = service(seeded());
+    let mutation = AccessAdminMutation::TransferTenantOwner {
+        subject_id: "u2".into(),
+        expected_version: 1,
+        request_id: operation_id(),
+    };
+    let cmd = command("t1", mutation);
+    let first = svc.execute(ctx("0", "u1", "s0"), cmd.clone()).unwrap();
+    let replay = svc.execute(ctx("0", "u1", "s0"), cmd).unwrap();
+    assert_eq!(first.id, replay.id);
+    let data = store.0.lock().unwrap();
+    let governance = data
+        .governance
+        .iter()
+        .find(|g| g.tenant_id == "t1")
+        .unwrap();
+    assert_eq!(governance.owner_subject_id.as_deref(), Some("u2"));
+    assert_eq!(governance.version, 2);
+    assert!(data
+        .bindings
+        .iter()
+        .any(|b| b.tenant_id == "t1" && b.subject_id == "u2" && b.role_id == "sec1"));
+    assert!(!data
+        .bindings
+        .iter()
+        .any(|b| b.tenant_id == "t1" && b.subject_id == "u1" && b.role_id == "sec1"));
+}
+
+#[test]
+fn owner_transfer_rejects_stale_management_authentication_before_receipt_replay() {
+    let (svc, store) = service(seeded());
+    store.0.lock().unwrap().recent_authentication = false;
+    let mutation = AccessAdminMutation::TransferTenantOwner {
+        subject_id: "u2".into(),
+        expected_version: 1,
+        request_id: operation_id(),
+    };
+    let event = svc
+        .execute(ctx("t1", "u1", "s1"), command("t1", mutation))
+        .unwrap_err();
+    assert_eq!(event, AccessError::Conflict("reauthentication_required"));
+    let data = store.0.lock().unwrap();
+    assert_eq!(
+        data.governance
+            .iter()
+            .find(|g| g.tenant_id == "t1")
+            .unwrap()
+            .owner_subject_id
+            .as_deref(),
+        Some("u1")
+    );
+    assert!(data.governance_receipts.is_empty());
+    assert!(data.audits.is_empty());
+}
+
+#[test]
+fn former_owner_cannot_replay_transfer_receipt_after_losing_admin_authority() {
+    let (svc, store) = service(seeded());
+    let mutation = AccessAdminMutation::TransferTenantOwner {
+        subject_id: "u2".into(),
+        expected_version: 1,
+        request_id: operation_id(),
+    };
+    let cmd = command("t1", mutation);
+    svc.execute(ctx("t1", "u1", "s1"), cmd.clone()).unwrap();
+    assert_eq!(
+        svc.execute(ctx("t1", "u1", "s1"), cmd),
+        Err(AccessError::Forbidden)
+    );
+    let data = store.0.lock().unwrap();
+    assert_eq!(data.governance_receipts.len(), 1);
+    assert_eq!(
+        data.governance
+            .iter()
+            .find(|g| g.tenant_id == "t1")
+            .unwrap()
+            .owner_subject_id
+            .as_deref(),
+        Some("u2")
+    );
+}
+
+#[test]
+fn one_time_owner_claim_requires_legacy_unclaimed_row_and_advances_version() {
+    let (svc, store) = service(seeded());
+    {
+        let mut data = store.0.lock().unwrap();
+        let row = data
+            .governance
+            .iter_mut()
+            .find(|g| g.tenant_id == "t1")
+            .unwrap();
+        row.state = TenantGovernanceState::LegacyUnclaimed;
+        row.owner_subject_id = None;
+    }
+    svc.execute(
+        ctx("t1", "u1", "s1"),
+        command(
+            "t1",
+            AccessAdminMutation::ClaimTenantOwner {
+                subject_id: "u2".into(),
+                expected_version: 1,
+                request_id: operation_id(),
+            },
+        ),
+    )
+    .unwrap();
+    let data = store.0.lock().unwrap();
+    let governance = data
+        .governance
+        .iter()
+        .find(|g| g.tenant_id == "t1")
+        .unwrap();
+    assert_eq!(governance.state, TenantGovernanceState::Owned);
+    assert_eq!(governance.owner_subject_id.as_deref(), Some("u2"));
+    assert_eq!(governance.version, 2);
+}
+
+#[test]
+fn owner_admin_change_request_replay_returns_receipt_while_owner_remains_authorized() {
+    let (svc, store) = service(seeded());
+    let cmd = command(
+        "t1",
+        AccessAdminMutation::SetTenantGovernanceAdmin {
+            subject_id: "u2".into(),
+            appointed: true,
+            expected_version: 1,
+            request_id: operation_id(),
+        },
+    );
+    let first = svc.execute(ctx("t1", "u1", "s1"), cmd.clone()).unwrap();
+    let replay = svc.execute(ctx("t1", "u1", "s1"), cmd).unwrap();
+    assert_eq!(first.id, replay.id);
+    assert!(matches!(
+        replay.change,
+        AccessChange::GovernanceReceipt { version: 2, .. }
+    ));
+    assert_eq!(store.0.lock().unwrap().governance_receipts.len(), 1);
 }
 fn ctx(tenant: &str, subject: &str, session: &str) -> AccessAdminContext {
     AccessAdminContext {
@@ -382,6 +540,41 @@ impl AccessAdminTransaction for Tx {
         }
         Ok(())
     }
+    fn account_authentication_state(
+        &mut self,
+        account: &str,
+    ) -> Result<Option<AccountAuthenticationState>, StoreError> {
+        Ok(self.data.authentication_states.get(account).copied())
+    }
+    fn set_account_authentication_frozen(
+        &mut self,
+        account: &str,
+        expected_version: u64,
+        frozen: bool,
+        _: SystemTime,
+    ) -> Result<u64, StoreError> {
+        let new_version = {
+            let state = self
+                .data
+                .authentication_states
+                .get_mut(account)
+                .ok_or(StoreError::NotFound("account"))?;
+            if state.credentials_version != expected_version || state.frozen == frozen {
+                return Err(StoreError::Conflict("account.authentication_version"));
+            }
+            state.frozen = frozen;
+            state.credentials_version += 1;
+            state.credentials_version
+        };
+        if frozen {
+            for (_, subject, active) in self.data.sessions.values_mut() {
+                if subject == account {
+                    *active = false;
+                }
+            }
+        }
+        Ok(new_version)
+    }
     fn account_admin_tenants(
         &mut self,
         subject: &str,
@@ -416,6 +609,26 @@ impl AccessAdminTransaction for Tx {
                     && after.is_none_or(|a| m.tenant_id.as_str() > a)
             })
             .map(|m| m.tenant_id.clone())
+            .collect();
+        rows.sort();
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+    fn account_owned_tenants(
+        &mut self,
+        subject: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut rows: Vec<_> = self
+            .data
+            .governance
+            .iter()
+            .filter(|g| {
+                g.owner_subject_id.as_deref() == Some(subject)
+                    && after.is_none_or(|a| g.tenant_id.as_str() > a)
+            })
+            .map(|g| g.tenant_id.clone())
             .collect();
         rows.sort();
         rows.truncate(limit as usize);
@@ -665,6 +878,11 @@ impl AccessAdminTransaction for Tx {
                 .get(&actor.session_id)
                 .is_some_and(|(t, s, a)| t == &actor.tenant_id && s == &actor.subject_id && *a)
             && self.data.accounts.get(&actor.subject_id) == Some(&true)
+            && !self
+                .data
+                .authentication_states
+                .get(&actor.subject_id)
+                .is_some_and(|state| state.frozen)
             && self
                 .data
                 .tenants
@@ -676,6 +894,19 @@ impl AccessAdminTransaction for Tx {
                     && m.status == MembershipStatus::Active
             }))
     }
+    fn actor_is_recently_authenticated(
+        &mut self,
+        actor: &AccessActor,
+        _: SystemTime,
+        _: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.data.recent_authentication
+            && self.data.sessions.get(&actor.session_id).is_some_and(
+                |(tenant, subject, active)| {
+                    tenant == &actor.tenant_id && subject == &actor.subject_id && *active
+                },
+            ))
+    }
     fn check_permission(&mut self, q: &AccessQuery) -> Result<bool, StoreError> {
         assert!(self.data.locked);
         if self.data.revoke_before_permission {
@@ -684,6 +915,11 @@ impl AccessAdminTransaction for Tx {
                 .retain(|b| !(b.tenant_id == q.tenant_id && b.subject_id == q.subject_id));
         }
         let active = self.data.accounts.get(&q.subject_id) == Some(&true)
+            && !self
+                .data
+                .authentication_states
+                .get(&q.subject_id)
+                .is_some_and(|state| state.frozen)
             && self
                 .data
                 .tenants
@@ -783,6 +1019,34 @@ impl AccessAdminTransaction for Tx {
     fn account_is_active(&mut self, id: &str) -> Result<bool, StoreError> {
         Ok(self.data.accounts.get(id).copied().unwrap_or(false))
     }
+    fn tenant_owner_recovery_eligibility(
+        &mut self,
+        tenant: &str,
+        subject: &str,
+    ) -> Result<(bool, bool), StoreError> {
+        let eligible = self.data.accounts.get(subject).copied().unwrap_or(false)
+            && !self
+                .data
+                .authentication_states
+                .get(subject)
+                .is_some_and(|state| state.frozen);
+        let has_eligible_member = self.data.memberships.iter().any(|member| {
+            member.tenant_id == tenant
+                && member.status == MembershipStatus::Active
+                && self
+                    .data
+                    .accounts
+                    .get(&member.subject_id)
+                    .copied()
+                    .unwrap_or(false)
+                && !self
+                    .data
+                    .authentication_states
+                    .get(&member.subject_id)
+                    .is_some_and(|state| state.frozen)
+        });
+        Ok((eligible, has_eligible_member))
+    }
     fn membership(&mut self, t: &str, s: &str) -> Result<Option<TenantMembership>, StoreError> {
         Ok(self
             .data
@@ -790,6 +1054,65 @@ impl AccessAdminTransaction for Tx {
             .iter()
             .find(|m| m.tenant_id == t && m.subject_id == s)
             .cloned())
+    }
+    fn tenant_governance(&mut self, t: &str) -> Result<Option<TenantGovernanceRecord>, StoreError> {
+        Ok(self
+            .data
+            .governance
+            .iter()
+            .find(|g| g.tenant_id == t)
+            .cloned())
+    }
+    fn insert_governance_request_receipt(
+        &mut self,
+        receipt: &GovernanceRequestReceipt,
+    ) -> Result<(), StoreError> {
+        self.data.governance_receipts.push(receipt.clone());
+        Ok(())
+    }
+    fn governance_request_receipt(
+        &mut self,
+        actor: &str,
+        operation: &str,
+        request: &str,
+    ) -> Result<Option<GovernanceRequestReceipt>, StoreError> {
+        Ok(self
+            .data
+            .governance_receipts
+            .iter()
+            .find(|r| r.actor_id == actor && r.operation == operation && r.request_id == request)
+            .cloned())
+    }
+    fn set_tenant_governance(
+        &mut self,
+        before: &TenantGovernanceRecord,
+        after: &TenantGovernanceRecord,
+    ) -> Result<(), StoreError> {
+        let row = self
+            .data
+            .governance
+            .iter_mut()
+            .find(|g| g.tenant_id == before.tenant_id && **g == *before)
+            .ok_or(StoreError::Conflict("access.concurrent_write"))?;
+        *row = after.clone();
+        Ok(())
+    }
+    fn insert_tenant_governance(
+        &mut self,
+        tenant: &str,
+        owner: &str,
+        version: u64,
+    ) -> Result<(), StoreError> {
+        if self.data.governance.iter().any(|g| g.tenant_id == tenant) {
+            return Err(StoreError::Conflict("access.concurrent_write"));
+        }
+        self.data.governance.push(TenantGovernanceRecord {
+            tenant_id: tenant.into(),
+            state: TenantGovernanceState::Owned,
+            owner_subject_id: Some(owner.into()),
+            version,
+        });
+        Ok(())
     }
     fn role(
         &mut self,
@@ -958,10 +1281,14 @@ impl AccessAdminTransaction for Tx {
     }
     fn apply_change(&mut self, c: &AccessChange, _: SystemTime) -> Result<(), StoreError> {
         match c {
+            AccessChange::TenantBranding { .. } => {
+                return Err(StoreError::Conflict("branding.specialized_write"))
+            }
             AccessChange::PermissionChecked { .. }
             | AccessChange::Client { .. }
             | AccessChange::AccountCreated { .. }
-            | AccessChange::AccountSecurity { .. } => {
+            | AccessChange::AccountSecurity { .. }
+            | AccessChange::AccountAuthenticationFreeze { .. } => {
                 unreachable!("client writes use their secret-bearing primitive")
             }
             AccessChange::AccountDisplayName { after, .. } => {
@@ -1022,7 +1349,51 @@ impl AccessAdminTransaction for Tx {
                 }
                 *row = after.clone();
             }
-            AccessChange::DeviceReceipt(_) => unreachable!("receipts are read-only"),
+            AccessChange::DeviceReceipt(_) | AccessChange::GovernanceReceipt { .. } => {
+                unreachable!("receipts are read-only")
+            }
+            AccessChange::TenantGovernance(change) => {
+                if let Some(before) = &change.before {
+                    self.set_tenant_governance(before, &change.after)?;
+                } else {
+                    self.insert_tenant_governance(
+                        &change.after.tenant_id,
+                        change
+                            .after
+                            .owner_subject_id
+                            .as_deref()
+                            .ok_or(StoreError::Conflict("tenant.owner"))?,
+                        change.after.version,
+                    )?;
+                }
+                for (before, after) in &change.memberships {
+                    self.apply_change(
+                        &AccessChange::Membership {
+                            before: before.clone(),
+                            after: after.clone(),
+                        },
+                        UNIX_EPOCH,
+                    )?;
+                }
+                for (before, after) in &change.bindings {
+                    self.apply_change(
+                        &AccessChange::Binding {
+                            before: before.clone(),
+                            after: after.clone(),
+                        },
+                        UNIX_EPOCH,
+                    )?;
+                }
+                if let Some((before, after)) = &change.tenant {
+                    self.apply_change(
+                        &AccessChange::Tenant {
+                            before: before.clone(),
+                            after: after.clone(),
+                        },
+                        UNIX_EPOCH,
+                    )?;
+                }
+            }
             AccessChange::TenantCreated {
                 record,
                 administrator,
@@ -1051,6 +1422,7 @@ impl AccessAdminTransaction for Tx {
                     .tenant_versions
                     .insert(record.tenant.id.clone(), record.version);
                 self.data.memberships.push(administrator.clone());
+                self.insert_tenant_governance(&record.tenant.id, &administrator.subject_id, 1)?;
                 for permission in permission_definitions {
                     self.data
                         .permissions
@@ -1202,6 +1574,7 @@ impl AccessAdminTransaction for Tx {
                         && b.role_id == r.role.id
                         && matches!(&b.scope, RoleBindingScope::Resource { resource_type, scope: ResourceScope::Type } if resource_type == resource)
                         && self.data.accounts.get(&b.subject_id) == Some(&true)
+                        && !self.data.authentication_states.get(&b.subject_id).is_some_and(|state| state.frozen)
                         && self.data.memberships.iter().any(|m| {
                             m.tenant_id == t
                                 && m.subject_id == b.subject_id
@@ -1516,7 +1889,7 @@ fn protected_roles_only_security_path_and_last_admin_rollback() {
                 }
             )
         ),
-        Err(AccessError::Conflict("last_security_admin"))
+        Err(AccessError::Conflict("tenant_owner_transfer_required"))
     ));
     assert!(store
         .0
@@ -1525,6 +1898,27 @@ fn protected_roles_only_security_path_and_last_admin_rollback() {
         .bindings
         .iter()
         .any(|b| b.id == "bsec1"));
+}
+
+#[test]
+fn platform_must_transfer_owner_before_suspending_or_removing_membership() {
+    let (svc, _) = service(seeded());
+    for status in [MembershipStatus::Suspended, MembershipStatus::Removed] {
+        assert_eq!(
+            svc.execute(
+                ctx("0", "u1", "s0"),
+                command(
+                    "t1",
+                    AccessAdminMutation::SetMemberStatus {
+                        subject_id: "u1".into(),
+                        status,
+                        expected_version: 1,
+                    }
+                )
+            ),
+            Err(AccessError::Conflict("tenant_owner_transfer_required"))
+        );
+    }
 }
 
 #[test]
@@ -1666,7 +2060,14 @@ fn tenant_update_version_and_last_admin_failure_roll_back() {
     .unwrap();
     {
         let mut data = store.0.lock().unwrap();
-        data.bindings.retain(|b| b.tenant_id != "t3");
+        // Keep the owner's protected binding but remove the effective grant
+        // so the existing last-administrator check must reject restoration.
+        data.roles
+            .iter_mut()
+            .find(|r| r.role.tenant_id == "t3" && r.role.kind == RoleKind::TenantSecurityAdmin)
+            .unwrap()
+            .permissions
+            .clear();
     }
     assert_eq!(
         svc.execute(
@@ -2411,6 +2812,16 @@ fn concurrent_writers_preserve_last_membership_and_reject_stale_role_version() {
 #[test]
 fn platform_and_tenant_last_admin_checks_count_only_effective_grants() {
     let (svc, store) = service(seeded());
+    {
+        let mut data = store.0.lock().unwrap();
+        let tenant = data
+            .governance
+            .iter_mut()
+            .find(|g| g.tenant_id == "t1")
+            .unwrap();
+        tenant.state = TenantGovernanceState::LegacyUnclaimed;
+        tenant.owner_subject_id = None;
+    }
     for tenant in ["0", "t1"] {
         assert_eq!(
             svc.execute(
@@ -2440,7 +2851,7 @@ fn platform_and_tenant_last_admin_checks_count_only_effective_grants() {
     store.0.lock().unwrap().accounts.insert("u2".into(), false);
     assert_eq!(
         svc.execute(
-            ctx("t1", "u1", "s1"),
+            ctx("0", "u1", "s0"),
             command(
                 "t1",
                 AccessAdminMutation::SetMemberStatus {
@@ -3827,7 +4238,7 @@ fn account_security_revokes_all_sessions_and_preserves_last_administrators() {
                 expected_status: AccountIdentityStatus::Active
             }
         ),
-        Err(AccessError::Conflict("last_security_admin"))
+        Err(AccessError::Conflict("tenant_owner_transfer_required"))
     );
     assert!(store.0.lock().unwrap().sessions["s0"].2);
     let event = svc
@@ -3844,6 +4255,146 @@ fn account_security_revokes_all_sessions_and_preserves_last_administrators() {
     assert!(!data.sessions["s0"].2);
     assert!(!data.sessions["s1"].2);
     assert!(!data.sessions["s3"].2);
+}
+
+#[test]
+fn authentication_freeze_is_versioned_revokes_sessions_and_unfreeze_does_not_restore_them() {
+    let (svc, store) = security_service();
+    let account_id = uuid::Uuid::from_u128(9200).to_string();
+    {
+        let mut data = store.0.lock().unwrap();
+        data.account_records.push(AccessAccountRecord {
+            account_id: account_id.clone(),
+            email: "freeze-target@example.test".into(),
+            display_name: None,
+            status: AccountIdentityStatus::Active,
+            created_at: FixedClock.now(),
+            membership: None,
+        });
+        data.accounts.insert(account_id.clone(), true);
+        data.authentication_states.insert(
+            account_id.clone(),
+            AccountAuthenticationState {
+                frozen: false,
+                credentials_version: 1,
+            },
+        );
+        data.sessions.insert(
+            "freeze-target-session".into(),
+            ("t1".into(), account_id.clone(), true),
+        );
+    }
+    let platform = ctx("0", "u1", "s0");
+    store.0.lock().unwrap().recent_authentication = false;
+    assert_eq!(
+        svc.freeze_account_authentication(
+            platform.clone(),
+            AdminSetAccountAuthenticationFreeze {
+                account_id: account_id.clone(),
+                reason: "stale management authentication".into(),
+                expected_version: 1,
+                request_id: uuid::Uuid::from_u128(9100).to_string(),
+                credentials_secured: false,
+            }
+        ),
+        Err(AccessError::Conflict("reauthentication_required"))
+    );
+    store.0.lock().unwrap().recent_authentication = true;
+    assert_eq!(
+        svc.get_account_authentication_state(platform.clone(), account_id.clone())
+            .unwrap(),
+        AccountAuthenticationSnapshot {
+            account_id: account_id.clone(),
+            frozen: false,
+            version: 1
+        }
+    );
+    let freeze = AdminSetAccountAuthenticationFreeze {
+        account_id: account_id.clone(),
+        reason: "suspected credential exposure".into(),
+        expected_version: 1,
+        request_id: uuid::Uuid::from_u128(9101).to_string(),
+        credentials_secured: false,
+    };
+    let receipt = svc
+        .freeze_account_authentication(platform.clone(), freeze.clone())
+        .unwrap();
+    assert!(receipt.frozen);
+    assert_eq!(receipt.version, 2);
+    assert_eq!(
+        svc.get_account_authentication_state(platform.clone(), account_id.clone())
+            .unwrap(),
+        AccountAuthenticationSnapshot {
+            account_id: account_id.clone(),
+            frozen: true,
+            version: 2
+        }
+    );
+    assert!(!store.0.lock().unwrap().sessions["freeze-target-session"].2);
+    let replay = svc
+        .freeze_account_authentication(platform.clone(), freeze)
+        .unwrap();
+    assert_eq!(replay, receipt);
+    assert_eq!(store.0.lock().unwrap().audits.len(), 1);
+
+    let unfreeze = AdminSetAccountAuthenticationFreeze {
+        account_id: account_id.clone(),
+        reason: "credentials rotated and reviewed".into(),
+        expected_version: 2,
+        request_id: uuid::Uuid::from_u128(9102).to_string(),
+        credentials_secured: true,
+    };
+    let receipt = svc
+        .unfreeze_account_authentication(platform.clone(), unfreeze.clone())
+        .unwrap();
+    assert!(!receipt.frozen);
+    assert_eq!(receipt.version, 3);
+    assert!(!store.0.lock().unwrap().sessions["freeze-target-session"].2);
+    assert_eq!(
+        svc.unfreeze_account_authentication(platform.clone(), unfreeze)
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(store.0.lock().unwrap().audits.len(), 2);
+
+    let invalid_unfreeze = AdminSetAccountAuthenticationFreeze {
+        account_id: account_id.clone(),
+        reason: "credentials not confirmed".into(),
+        expected_version: 3,
+        request_id: uuid::Uuid::from_u128(9103).to_string(),
+        credentials_secured: false,
+    };
+    assert_eq!(
+        svc.unfreeze_account_authentication(platform.clone(), invalid_unfreeze.clone()),
+        Err(AccessError::InvalidInput("credentials_secured"))
+    );
+    {
+        let mut data = store.0.lock().unwrap();
+        let role = data
+            .roles
+            .iter_mut()
+            .find(|role| role.role.tenant_id == "0" && role.role.kind == RoleKind::SystemAdmin)
+            .unwrap();
+        role.permissions.retain(|permission| {
+            !(permission.resource_type == "idp.platform" && permission.action == "access.manage")
+        });
+    }
+    assert_eq!(
+        svc.freeze_account_authentication(
+            platform,
+            AdminSetAccountAuthenticationFreeze {
+                account_id: account_id.clone(),
+                reason: "would remove the final effective platform administrator".into(),
+                expected_version: 3,
+                request_id: uuid::Uuid::from_u128(9104).to_string(),
+                credentials_secured: false,
+            }
+        ),
+        Err(AccessError::Conflict("last_platform_security_admin"))
+    );
+    let data = store.0.lock().unwrap();
+    assert!(!data.authentication_states[&account_id].frozen);
+    assert_eq!(data.audits.len(), 2);
 }
 
 #[test]
@@ -3895,6 +4446,11 @@ fn account_disable_checks_protected_administrator_domains_beyond_the_first_page(
     let (svc, store) = security_service();
     {
         let mut data = store.0.lock().unwrap();
+        // Exercise the last-admin pagination independently of owner transfers.
+        for tenant in &mut data.governance {
+            tenant.state = TenantGovernanceState::LegacyUnclaimed;
+            tenant.owner_subject_id = None;
+        }
         data.memberships.push(membership("0", "u2"));
         for (t, r, resource) in [
             ("0", "sys", "idp.platform"),
@@ -4938,7 +5494,7 @@ fn audit_metadata(event: &AccessAuditEvent) -> AdminAuditRecord {
         target_business_id: None,
         occurred_at: event.occurred_at,
         actor_id: event.context.actor.subject_id.clone(),
-        actor_domain: event.context.actor.tenant_id.clone(),
+        actor_domain: Some(event.context.actor.tenant_id.clone()),
         actor_session_id: Some(event.context.actor.session_id.clone()),
         authentication_source: event.context.authentication_source.clone(),
         target_domain: event.tenant_id.clone(),

@@ -4,11 +4,18 @@ import test from "node:test";
 import ts from "typescript";
 
 // Use the installed compiler so these checks also run on Node 22 without TS loaders.
-const source = await readFile(new URL("./client.ts", import.meta.url), "utf8");
-const browserSource = await readFile(new URL("../embedded/browser-session.ts", import.meta.url), "utf8");
-const browserModule = ts.transpileModule(browserSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-const { outputText } = ts.transpileModule(source.replace(/import \{[^\n]+\} from "\.\.\/embedded\/browser-session";/, browserModule), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } });
-const { ManagementClient } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+const compilerOptions = {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext};
+const transpile = async path => ts.transpileModule(
+  await readFile(new URL(path, import.meta.url), "utf8"), {compilerOptions},
+).outputText;
+const moduleURL = js => `data:text/javascript;base64,${Buffer.from(js).toString("base64")}`;
+const [source, browser, profiles] = await Promise.all([
+  transpile("./client.ts"), transpile("../embedded/browser-session.ts"), transpile("./oidc-profiles-client.ts"),
+]);
+const clientModule = source
+  .replace('"../embedded/browser-session"', JSON.stringify(moduleURL(browser)))
+  .replace('"./oidc-profiles-client"', JSON.stringify(moduleURL(profiles)));
+const {ManagementClient} = await import(moduleURL(clientModule));
 const fixed = { tenancy_enabled: false, login_tenant_policy: "fixed", fixed_tenant_id: "0" };
 const choose = { tenancy_enabled: true, login_tenant_policy: "choose_after_authentication" };
 const ticket = { status: "tenant_selection_required", selection_ticket: "synthetic-ticket", expires_in: 300 };
@@ -23,7 +30,7 @@ const authenticated = (tenant = "0", ttl = 3600, suffix = "") => ({
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
-function setup(t, handler) {
+function setup(t, handler, options) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const adminPath = String(url).replace("/host/idp/admin", "");
@@ -36,7 +43,7 @@ function setup(t, handler) {
     assert.equal(init.headers["x-embedded-idp-admin-key"], undefined);
     return handler(path, init);
   });
-  return { client: new ManagementClient("/host/idp"), calls };
+  return { client: new ManagementClient("/host/idp", options), calls };
 }
 
 function cookieEnvironment(t) {
@@ -56,6 +63,126 @@ function cookieEnvironment(t) {
   t.after(() => { for (const [key, descriptor] of [["localStorage", oldStorage], ["navigator", oldNavigator], ["window", oldWindow]]) descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key]; });
   return { values, events, emitStorage() { while (events.length) { const event = events.shift(); listeners.forEach(listener => listener(event)); } } };
 }
+
+test("application credentials bind reads and writes to the management tenant and disclose the key only on issuance", async t => {
+  const tenant = "reports", id = "724e3ec9-a738-42ff-8f2c-7dc45de5d404", kid = "a71689c7-c27f-4ef2-a76e-85188c870776";
+  const secret = `idps1.${kid}.${"a".repeat(64)}`;
+  const bindings = [{business_id:"reports", token_profile:"report-bff"}];
+  const resolvedBindings = bindings.map(b => ({...b, client_id:"report-product", issuer:"https://idp.example.test", audience:"reports"}));
+  const metadata = {credential_id:kid, status:"current", expires_at_unix_secs:2000000000, old_valid_until_unix_secs:null, usable:true};
+  const service = {name:"报告服务", service_id:id, tenant_id:tenant, status:"active", bindings:resolvedBindings, credentials:[metadata]};
+  let otherTenant = false;
+  const {client,calls} = setup(t, (path,init) => {
+    if (path === "/capabilities") return json({...fixed,tenancy_enabled:true,fixed_tenant_id:tenant});
+    if (path === "/login") return json(authenticated(tenant));
+    assert.equal(init.headers["X-Embedded-Idp-Tenant-Id"], undefined);
+    const data = {...service, tenant_id:otherTenant ? "other" : tenant};
+    if (path.includes("?")) return json({items:[data], has_more:false});
+    if (init.method === "GET") return json(data);
+    const payload = JSON.parse(init.body);
+    assert.match(payload.request_id, /^[a-f0-9-]{36}$/i);
+    if (path === "/integration/services") {
+      assert.equal(payload.read_user_info,true);
+      assert.deepEqual(payload.bindings,bindings);
+    }
+    if (path.endsWith("/disable") || path.endsWith("/revoke")) return json(data);
+    return json({service:{...data,read_user_info:true},service_id:id,credential_id:kid,credential_secret:secret},201);
+  }, {integrationAdminEnabled:true});
+  await client.loadCapabilities(); await client.login("admin@example.test","synthetic-password");
+  assert.equal((await client.listApplicationServices(tenant)).items[0].read_user_info,false);
+  assert.equal((await client.getApplicationService(tenant,id)).read_user_info,false);
+  const changes = [
+    [{kind:"register",name:"报告服务",bindings,read_user_info:true},""],
+    [{kind:"issue",service_id:id},`/${id}/credentials`],
+    [{kind:"rotate",service_id:id,credential_id:kid},`/${id}/credentials/${kid}/rotate`],
+    [{kind:"revoke",service_id:id,credential_id:kid},`/${id}/credentials/${kid}/revoke`],
+    [{kind:"disable",service_id:id},`/${id}/disable`],
+  ];
+  for (const [change, suffix] of changes) {
+    const result = await client.changeApplicationService(tenant, change);
+    const issuing = ["register","issue","rotate"].includes(change.kind);
+    assert.equal(Boolean(result.secret),issuing);
+    assert.equal(result.service.read_user_info,issuing);
+    assert.equal(calls.at(-1).path, "/integration/services" + suffix);
+    assert.ok(!JSON.stringify(client.getSnapshot()).includes(secret));
+    assert.ok(!JSON.stringify(result.service).includes(secret));
+  }
+  const before = calls.length;
+  await assert.rejects(client.listApplicationServices("another"), {status:403});
+  await assert.rejects(client.changeApplicationService(tenant,{kind:"issue",service_id:".."}), {status:400});
+  assert.equal(calls.length,before);
+  otherTenant = true;
+  await assert.rejects(client.getApplicationService(tenant,id));
+  await assert.rejects(client.changeApplicationService(tenant,{kind:"rotate",service_id:id,credential_id:kid}));
+});
+
+test("application services require an enabled host and a concrete platform management target", async t => {
+  const {client: disabled, calls} = setup(t, (path,init) => {
+    if (path === "/capabilities") return json({...fixed,tenancy_enabled:true});
+    if (path === "/login") return json(authenticated("0"));
+    assert.equal(init.headers["X-Embedded-Idp-Tenant-Id"],"reports");
+    return json({items:[],has_more:false});
+  });
+  await disabled.loadCapabilities(); await disabled.login("admin@example.test","synthetic-password");
+  const count = calls.length;
+  await assert.rejects(disabled.listApplicationServices("reports"), {status:403});
+  assert.equal(calls.length,count);
+  const enabled = new ManagementClient("/host/idp", {integrationAdminEnabled:true});
+  await enabled.loadCapabilities(); await enabled.login("admin@example.test","synthetic-password");
+  assert.deepEqual((await enabled.listApplicationServices("reports")).items,[]);
+  await assert.rejects(enabled.listApplicationServices("0"), {status:403});
+});
+
+test("tenant branding uses self scope, conditional raw PNG upload and private image previews", async t => {
+  const tenant = "reports";
+  const draft = {display_name:null, tagline:null, locale:null, primary_color:null, logo_asset_id:null};
+  const snapshot = {tenant_id:tenant,version:0,draft,published:null,previous_published:null};
+  const file = new File([new Uint8Array([137,80,78,71])], "synthetic.png",{type:"image/png"});
+  const {client,calls} = setup(t,(path,init)=>{
+    if (path === "/capabilities") return json({...fixed,tenancy_enabled:true,fixed_tenant_id:tenant});
+    if (path === "/login") return json(authenticated(tenant));
+    assert.equal(init.headers["X-Embedded-Idp-Tenant-Id"],undefined);
+    if (path === "/tenant-branding/self/logo") {
+      assert.equal(init.body,file);
+      assert.equal(init.headers["Content-Type"],"image/png");
+      assert.equal(init.headers["If-Match"],'"0"');
+      assert.match(init.headers["Idempotency-Key"],/^[\da-f-]{36}$/i);
+      return json({logo_asset_id:"synthetic-logo"});
+    }
+    if (path.endsWith("/logo-preview/synthetic-logo")) {
+      assert.equal(init.headers.Accept,"image/png");
+      return new Response(file,{headers:{"Content-Type":"image/png"}});
+    }
+    assert.equal(path,"/tenant-branding/self");
+    return json(snapshot);
+  });
+  await client.loadCapabilities();
+  await client.login("admin@example.test","synthetic-password");
+  assert.deepEqual(await client.getBranding(tenant),snapshot);
+  assert.equal(await client.uploadBrandingLogo(snapshot,file),"synthetic-logo");
+  const image = await client.previewBrandingLogo(tenant,"synthetic-logo");
+  assert.equal(image.type,"image/png");
+  assert.equal(image.size,file.size);
+  const count = calls.length;
+  await assert.rejects(client.getBranding("other"));
+  await assert.rejects(client.previewBrandingLogo(tenant,"../foreign"));
+  assert.equal(calls.length,count);
+});
+
+test("platform branding preserves dot-only tenant IDs in the trusted management target", async t => {
+  const {client} = setup(t,(path,init)=>{
+    if (path === "/capabilities") return json({...fixed,tenancy_enabled:true});
+    if (path === "/login") return json(authenticated("0"));
+    assert.equal(path,"/tenant-branding/self");
+    const target = init.headers["X-Embedded-Idp-Tenant-Id"];
+    assert.ok([".",".."].includes(target));
+    return json({tenant_id:target,version:0,draft:{display_name:null,tagline:null,locale:null,primary_color:null,logo_asset_id:null},
+      published:null,previous_published:null});
+  });
+  await client.loadCapabilities();
+  await client.login("admin@example.test","synthetic-password");
+  for (const tenant of [".",".."]) assert.equal((await client.getBranding(tenant)).tenant_id,tenant);
+});
 
 test("management Cookie login refuses unreadable or silently discarded coordination storage before HTTP", async t => {
   const environment = cookieEnvironment(t);
@@ -146,6 +273,31 @@ test("disabled and fixed login obey server capabilities, keep credentials out of
   }
 });
 
+test("the account menu name belongs to the verified session and clears on logout", async t => {
+  let profile = { ...identity(), account_name: "Ada Chen" };
+  const {client} = setup(t, path => {
+    if (path === "/capabilities") return json(fixed);
+    if (path === "/login") return json(authenticated());
+    if (path === "/session") return json(profile);
+    if (path === "/logout") return new Response(null, { status: 204 });
+    throw Error(path);
+  });
+  await client.loadCapabilities();
+  await client.login("admin@example.test", "synthetic-password");
+  assert.equal(client.getSnapshot().accountName, undefined);
+  await client.verifySession();
+  assert.equal(client.getSnapshot().accountName, "Ada Chen");
+  profile = { ...identity(), account_name: "admin@example.test" };
+  await client.verifySession();
+  assert.equal(client.getSnapshot().accountName, "admin@example.test");
+  await client.logout();
+  assert.equal(client.getSnapshot().accountName, undefined);
+  await client.login("admin@example.test", "synthetic-password");
+  profile = { ...identity(), account_id: "other-account", account_name: "Other name" };
+  await assert.rejects(client.verifySession());
+  assert.equal(client.getSnapshot().accountName, undefined);
+});
+
 test("choose pagination uses selection ticket only; switch can cancel to source session", async t => {
   const { client, calls } = setup(t, (path, init) => {
     if (path === "/capabilities") return json(choose);
@@ -172,6 +324,29 @@ test("choose pagination uses selection ticket only; switch can cancel to source 
   assert.equal(client.getSnapshot().session.tenant_id, "a");
   assert.equal(client.getSnapshot().selecting, false);
   await client.verifySession();
+});
+
+test("sidebar options follow all ticket pages and keep the workspace session active until selection", async t => {
+  const tenant = id => ({ tenant_id: id, name: id, status: "active", membership_status: "active" });
+  const { client } = setup(t, (path, init) => {
+    if (path === "/capabilities") return json(choose);
+    if (path === "/login") return json(authenticated("a"));
+    if (path === "/me/tenant-selection") return json(ticket);
+    assert.equal(init.headers.Authorization, "TenantSelection synthetic-ticket");
+    if (path.endsWith("cursor=next")) return json({ tenants: [tenant("b")], has_more: false });
+    if (path.startsWith("/tenant-selection/tenants")) return json({
+      tenants: [tenant("a"), { ...tenant("c"), membership_status: "removed" }], has_more: true, next_cursor: "next",
+    });
+    if (path === "/tenant-selection/complete") return json(authenticated(JSON.parse(init.body).tenant_id));
+    throw new Error(path);
+  });
+  await client.loadCapabilities();
+  await client.login("admin@example.test", "synthetic-password");
+  client.subscribe(() => assert.equal(client.getSnapshot().selecting, false));
+  assert.deepEqual((await client.listSwitchTenants()).map(t => t.tenant_id), ["a", "b"]);
+  assert.equal(client.getSnapshot().session.tenant_id, "a");
+  await client.switchToTenant("b");
+  assert.equal(client.getSnapshot().session.tenant_id, "b");
 });
 
 test("concurrent session checks rotate refresh once and use only the new access token", async t => {

@@ -5,6 +5,7 @@ use embedded_idp_security::JwtService;
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 pub(crate) struct OidcEntry {
+    pub hosted: Option<Arc<dyn HostedLoginService>>,
     pub authorization: Arc<dyn TenantOidcAuthorizationService>,
     pub resource: Arc<dyn TenantOidcResourceService>,
 }

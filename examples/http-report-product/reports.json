@@ -1,0 +1,5 @@
+[
+  {"tenant_id":"tenant-a","report_id":"sample-report","title":"Tenant A sample","body":"Synthetic A1"},
+  {"tenant_id":"tenant-a","report_id":"other-report","title":"Tenant A other","body":"Synthetic A2"},
+  {"tenant_id":"tenant-b","report_id":"sample-report","title":"Tenant B sample","body":"Synthetic B1"}
+]

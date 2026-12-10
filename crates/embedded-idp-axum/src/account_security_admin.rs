@@ -8,7 +8,7 @@ use axum::{
     http::HeaderMap,
     middleware,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
     Extension, Json, Router,
 };
 use embedded_idp_core::{access::*, SecretString};
@@ -27,6 +27,18 @@ pub fn account_security_admin_router(service: Arc<dyn AccountSecurityService>) -
         .route(
             "/admin/platform/accounts/:account_id/display-name",
             post(display_name),
+        )
+        .route(
+            "/admin/accounts/:account_id/authentication",
+            get(authentication),
+        )
+        .route(
+            "/admin/accounts/:account_id/authentication-freeze",
+            post(freeze),
+        )
+        .route(
+            "/admin/accounts/:account_id/authentication-unfreeze",
+            post(unfreeze),
         )
         .with_state(service)
         .layer(DefaultBodyLimit::max(16384))
@@ -55,6 +67,95 @@ struct Password {
 #[serde(deny_unknown_fields)]
 struct DisplayName {
     display_name: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthenticationFreeze {
+    reason: String,
+    expected_version: u64,
+    request_id: String,
+    #[serde(default)]
+    credentials_secured: bool,
+}
+
+async fn authentication(
+    State(service): State<Arc<dyn AccountSecurityService>>,
+    context: Option<Extension<AccessAdminContext>>,
+    headers: HeaderMap,
+    Path(account_id): Path<String>,
+) -> Response {
+    let context = match platform_context(context, &headers) {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    match call(move || service.get_account_authentication_state(context, account_id)).await {
+        Ok(snapshot) => Json(json!({
+            "account_id": snapshot.account_id,
+            "frozen": snapshot.frozen,
+            "version": snapshot.version,
+        }))
+        .into_response(),
+        Err(e) => error(e),
+    }
+}
+
+async fn freeze(
+    State(service): State<Arc<dyn AccountSecurityService>>,
+    context: Option<Extension<AccessAdminContext>>,
+    headers: HeaderMap,
+    Path(account_id): Path<String>,
+    Json(body): Json<AuthenticationFreeze>,
+) -> Response {
+    set_authentication_freeze(service, context, headers, account_id, body, true).await
+}
+
+async fn unfreeze(
+    State(service): State<Arc<dyn AccountSecurityService>>,
+    context: Option<Extension<AccessAdminContext>>,
+    headers: HeaderMap,
+    Path(account_id): Path<String>,
+    Json(body): Json<AuthenticationFreeze>,
+) -> Response {
+    set_authentication_freeze(service, context, headers, account_id, body, false).await
+}
+
+async fn set_authentication_freeze(
+    service: Arc<dyn AccountSecurityService>,
+    context: Option<Extension<AccessAdminContext>>,
+    headers: HeaderMap,
+    account_id: String,
+    body: AuthenticationFreeze,
+    frozen: bool,
+) -> Response {
+    let context = match platform_context(context, &headers) {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
+    let command = AdminSetAccountAuthenticationFreeze {
+        account_id,
+        reason: body.reason,
+        expected_version: body.expected_version,
+        request_id: body.request_id,
+        credentials_secured: body.credentials_secured,
+    };
+    let result = call(move || {
+        if frozen {
+            service.freeze_account_authentication(context, command)
+        } else {
+            service.unfreeze_account_authentication(context, command)
+        }
+    })
+    .await;
+    match result {
+        Ok(receipt) => Json(json!({
+            "account_id": receipt.account_id,
+            "frozen": receipt.frozen,
+            "version": receipt.version,
+            "audit_id": receipt.audit_id,
+        }))
+        .into_response(),
+        Err(e) => error(e),
+    }
 }
 fn response(result: Result<AccessAuditEvent, AccessError>) -> Response {
     match result {
@@ -170,6 +271,14 @@ async fn display_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_management_authentication_uses_a_relogin_error() {
+        assert_eq!(
+            error(AccessError::Conflict("reauthentication_required")).status(),
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+    }
+
     #[test]
     fn account_security_bodies_require_initial_tenant_and_forbid_authority_overrides() {
         assert!(serde_json::from_str::<Create>(

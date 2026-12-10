@@ -251,6 +251,10 @@ fn account() -> RecoveryAccountSnapshot {
         active: true,
         has_active_membership: true,
         has_effective_security_admin: false,
+        account_kind: "personal".into(),
+        email_verified: true,
+        personal_without_membership: false,
+        requires_verified_email: false,
     }
 }
 

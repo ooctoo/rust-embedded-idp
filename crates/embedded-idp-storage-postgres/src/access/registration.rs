@@ -18,6 +18,7 @@ pub struct PostgresTenantEmailVerificationTransaction<'a> {
     schema: &'a str,
     tenant_id: &'a str,
     tenant: Option<Tenant>,
+    v4_fixed: bool,
 }
 
 impl TenantEmailVerificationStore for PostgresAccessStore {
@@ -60,6 +61,8 @@ impl TenantEmailVerificationStore for PostgresAccessStore {
             schema,
             tenant_id,
             tenant,
+            v4_fixed: self.has_v4_governance()
+                && self.mode == embedded_idp_core::access::TenancyMode::Enabled,
         };
         let result = operation(&mut transaction)?;
         transaction.tx.commit().map_err(access_db_error)?;
@@ -79,7 +82,7 @@ impl TenantEmailVerificationTransaction for PostgresTenantEmailVerificationTrans
             .tx
             .query_opt(
                 &format!(
-                    "select id,status,registration_tenant_id from {}.accounts where email=$1 for update",
+                    "select id,status,registration_tenant_id from {}.accounts where email=$1 and registration_tenant_id is not null for update",
                     self.schema
                 ),
                 &[&email],
@@ -179,6 +182,34 @@ impl TenantEmailVerificationTransaction for PostgresTenantEmailVerificationTrans
         Ok(())
     }
 
+    fn signup_still_eligible(
+        &mut self,
+        account: &str,
+        entry: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        if !self.v4_fixed {
+            return Ok(true);
+        }
+        let Some(entry) = entry else { return Ok(false) };
+        let account = Uuid::parse_str(account).map_err(|_| super::invalid())?;
+        let s = self.schema;
+        let row=self.tx.query_opt(&format!("select a.email,p.policy_version,p.username from {s}.tenant_pending_signups p
+            join {s}.accounts a on a.id=p.account_id where p.tenant_id=$1 and p.account_id=$2 and p.entry_id=$3"),
+            &[&self.tenant_id,&account,&entry]).map_err(access_db_error)?;
+        let Some(row) = row else { return Ok(false) };
+        match super::onboarding::fixed_signup(
+            &mut self.tx,
+            s,
+            self.tenant_id,
+            entry,
+            row.get(0),
+            row.get(2),
+        ) {
+            Ok((version, _)) => Ok(version == row.get::<_, i64>(1)),
+            Err(StoreError::Conflict(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
     fn activate_verified_account(
         &mut self,
         account_id: &str,
@@ -190,6 +221,20 @@ impl TenantEmailVerificationTransaction for PostgresTenantEmailVerificationTrans
         let verification_id =
             Uuid::parse_str(verification_id).map_err(|_| StoreError::Conflict("access.uuid"))?;
         let now = epoch(now)?;
+        if self.v4_fixed {
+            let s = self.schema;
+            let candidate=self.tx.query_one(&format!("delete from {s}.tenant_pending_signups where tenant_id=$1 and account_id=$2 returning username"),&[&self.tenant_id,&account_id]).map_err(access_db_error)?;
+            if let Some(alias) = candidate.get::<_, Option<String>>(0) {
+                super::onboarding::claim_alias(
+                    &mut self.tx,
+                    s,
+                    self.tenant_id,
+                    account_id,
+                    &alias,
+                )?;
+            }
+            self.tx.execute(&format!("update {s}.accounts set email_verified_at_epoch=$2,email_verification_source='fixed_signup' where id=$1"),&[&account_id,&now]).map_err(access_db_error)?;
+        }
         let account_updated = self
             .tx
             .execute(

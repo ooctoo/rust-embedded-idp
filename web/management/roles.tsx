@@ -1,5 +1,6 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Card, Drawer, Form, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Form, Input, Modal, Select, Space, Table, Typography } from "antd";
 import { ManagementClient, ManagementError, type Role, type RoleDetail } from "./client";
 
 import { useCursorPage } from "./pagination";
@@ -108,7 +109,7 @@ function RoleEditor({ client, tenant, business, roleId, close, changed, deleted 
     <Button ref={reloadButton} disabled={write.busy || loading} onClick={() => { if (discardChanges(dirty || permissionsDirty || write.blocked)) setAttempt(v => v + 1); }}>重新加载详情</Button>
     <ReadState loading={loading} error={error} saved={!!write.success} retry={() => { if (discardChanges(dirty || permissionsDirty || write.blocked)) setAttempt(v => v + 1); }}>
     {role && <>
-      <Paragraph className="management-note"><Tag>{kindLabel[role.kind]}</Tag> {role.key} · 版本 {role.version}</Paragraph>
+      <Paragraph className="management-note">{kindLabel[role.kind]} · {role.key} · 版本 {role.version}</Paragraph>
       {!["business", "business_admin"].includes(role.kind) && <Alert type="info" message="系统保护角色只读，请通过专用管理员任命流程管理。" />}
       {role.kind === "business_admin" && <Alert type="info" message="业务管理员自动拥有此业务内全部有效权限，无需配置权限集。" />}
       <Form form={form} name={formName} layout="vertical" onValuesChange={() => { setDirty(true); write.edit(); }} disabled={write.busy || write.blocked || !["business", "business_admin"].includes(role.kind)}
@@ -148,7 +149,7 @@ export function RoleTable({ client, tenant }: { client: ManagementClient; tenant
     setCreating(undefined); setSelected(undefined);
     requestAnimationFrame(() => { (trigger.current?.isConnected ? trigger.current : createButton.current)?.focus(); });
   };
-  return <Card title="角色" className="management-card management-workflow-page" extra={<Space><Button onClick={result.reload} disabled={result.loading}>刷新</Button><Button onClick={event => { trigger.current = event.currentTarget; setCreating("business_admin"); }}>创建业务管理员</Button><Button ref={createButton} type="primary" onClick={event => { trigger.current = event.currentTarget; setCreating("business"); }}>新建角色</Button></Space>}>
+  return <Card className="management-card management-workflow-page" extra={<Space><Button onClick={result.reload} disabled={result.loading}>刷新</Button><Button onClick={event => { trigger.current = event.currentTarget; setCreating("business_admin"); }}>创建业务管理员</Button><Button ref={createButton} type="primary" onClick={event => { trigger.current = event.currentTarget; setCreating("business"); }}>新建角色</Button></Space>}>
     <Form name={filterName} layout="inline" className="management-filter" onFinish={(values: { business_id?: string }) => {
       setSelected(undefined); setCreating(undefined); setBusiness(values.business_id?.trim() || undefined); result.reload();
     }}>
@@ -162,8 +163,8 @@ export function RoleTable({ client, tenant }: { client: ManagementClient; tenant
         { title: "角色", dataIndex: "name", render: (name, role) => <><Text strong>{name}</Text><br /><Text type="secondary">{role.key}</Text></> },
         { title: "业务标识", dataIndex: "business_id" },
         { title: "类型", dataIndex: "kind", render: (kind: Role["kind"]) => kindLabel[kind] },
-        { title: "状态", dataIndex: "status", render: (status: Role["status"]) => <Tag>{statusLabel[status]}</Tag> },
-        { title: "操作", key: "action", render: (_, role) => <Button aria-label={`查看角色 ${role.name}`} onClick={event => { trigger.current = event.currentTarget; setSelected(role); }}>查看详情</Button> },
+        { title: "状态", dataIndex: "status", render: (status: Role["status"]) => <ManagementStatus state={status}>{statusLabel[status]}</ManagementStatus> },
+        { title: "操作", key: "action", render: (_, role) => <Button type="link" size="small" aria-label={`查看角色 ${role.name}`} onClick={event => { trigger.current = event.currentTarget; setSelected(role); }}>查看详情</Button> },
       ]} />
     </ReadState>
     {!result.loading && !result.error && result.controls}

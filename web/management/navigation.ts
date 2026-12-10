@@ -11,12 +11,17 @@ export const tenantPages = [
 export const systemPages = [
   ...tenantPages, ["accounts", "账号安全"], ["clients", "客户端管理"], ["administrators", "系统管理员"],
 ] as const;
-export type Page = typeof systemPages[number][0] | typeof platformPages[number][0];
+const governancePage = ["governance", "租户治理"] as const;
+const loginProfilesPage = ["login-profiles", "登录渠道"] as const;
+const brandingPage = ["branding", "登录页品牌"] as const;
+const credentialsPage = ["application-credentials", "应用凭证"] as const;
+export type Page = "application-credentials" | "branding" | "governance" | "login-profiles" | typeof systemPages[number][0] | typeof platformPages[number][0];
 export type ConsoleRoute = { scope: "platform" | "system" | "tenant"; page: Page; tenant?: string };
 export type RouteResult = { route: ConsoleRoute; status?: never } | { status: 403 | 404; route?: never };
 
-export function pagesFor(scope: ConsoleRoute["scope"]) {
-  return scope === "platform" ? platformPages : scope === "system" ? systemPages : tenantPages;
+export function pagesFor(scope: ConsoleRoute["scope"], governanceEnabled = false, integrationAdminEnabled = false) {
+  if (scope !== "tenant") return scope === "platform" ? platformPages : systemPages;
+  return [...tenantPages, ...(governanceEnabled ? [governancePage, loginProfilesPage, brandingPage] : []), ...(integrationAdminEnabled ? [credentialsPage] : [])];
 }
 export function routeHash(route: ConsoleRoute) {
   return route.scope === "tenant" ? `#/tenants/${encodeURIComponent(route.tenant!)}/${route.page}` : `#/${route.scope}/${route.page}`;
@@ -26,7 +31,7 @@ export function defaultRoute(capabilities: Capabilities, session: Session): Cons
     ? { scope: "platform", page: "home" } : { scope: "tenant", tenant: session.tenant_id, page: "home" };
 }
 // A hash is a fixed page locator, never an API path or an authorization claim.
-export function resolveRoute(hash: string, capabilities: Capabilities, session: Session): RouteResult {
+export function resolveRoute(hash: string, capabilities: Capabilities, session: Session, governanceEnabled = false, integrationAdminEnabled = false): RouteResult {
   if (["", "#", "#/"].includes(hash)) return { route: defaultRoute(capabilities, session) };
   if (hash.length > 512) return { status: 404 };
   let parts: string[];
@@ -40,7 +45,7 @@ export function resolveRoute(hash: string, capabilities: Capabilities, session: 
     // remain data and never collapse or traverse these four segments.
     route = { scope: "tenant", tenant: parts[2], page: parts[3] as Page };
   } else return { status: 404 };
-  if (!pagesFor(route.scope).some(([key]) => key === route.page)) return { status: 404 };
+  if (!pagesFor(route.scope, governanceEnabled, integrationAdminEnabled).some(([key]) => key === route.page)) return { status: 404 };
   if (!capabilities.tenancy_enabled) return route.scope === "system" && session.tenant_id === "0" ? { route } : { status: 403 };
   if (route.scope === "system" || route.scope === "platform" && session.tenant_id !== "0" ||
       route.scope === "tenant" && (route.tenant === "0" || session.tenant_id !== "0" && route.tenant !== session.tenant_id)) return { status: 403 };

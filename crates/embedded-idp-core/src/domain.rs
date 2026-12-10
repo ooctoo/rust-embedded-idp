@@ -231,7 +231,7 @@ impl OidcClient {
         }
 
         match self.client_type {
-            OidcClientType::PublicDesktop => {
+            OidcClientType::PublicDesktop | OidcClientType::ProfilePublic => {
                 if !self.pkce_required {
                     return Err(ClientValidationError::PublicClientMustRequirePkce);
                 }
@@ -243,7 +243,7 @@ impl OidcClient {
                     return Err(ClientValidationError::PublicClientCannotHaveClientSecret);
                 }
             }
-            OidcClientType::ConfidentialWeb => {
+            OidcClientType::ConfidentialWeb | OidcClientType::ProfileConfidential => {
                 if self
                     .client_secret_hash
                     .as_deref()
@@ -254,8 +254,21 @@ impl OidcClient {
             }
         }
 
+        if self.client_type.requires_profile() && !self.pkce_required {
+            return Err(ClientValidationError::PublicClientMustRequirePkce);
+        }
         for uri in &self.redirect_uris {
             let valid = match self.client_type {
+                OidcClientType::ProfilePublic => [
+                    crate::OidcLoginChannel::WebSpa,
+                    crate::OidcLoginChannel::NativePrivate,
+                    crate::OidcLoginChannel::DesktopLoopback,
+                ]
+                .iter()
+                .any(|channel| channel.valid_redirect(uri)),
+                OidcClientType::ProfileConfidential => {
+                    crate::OidcLoginChannel::WebBff.valid_redirect(uri)
+                }
                 OidcClientType::PublicDesktop => {
                     is_loopback_redirect(uri) || is_private_use_uri(uri)
                 }
@@ -277,6 +290,24 @@ impl OidcClient {
 pub enum OidcClientType {
     PublicDesktop,
     ConfidentialWeb,
+    ProfilePublic,
+    ProfileConfidential,
+}
+impl OidcClientType {
+    pub fn requires_profile(self) -> bool {
+        matches!(self, Self::ProfilePublic | Self::ProfileConfidential)
+    }
+    pub fn is_confidential(self) -> bool {
+        matches!(self, Self::ConfidentialWeb | Self::ProfileConfidential)
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PublicDesktop => "public_desktop",
+            Self::ConfidentialWeb => "confidential_web",
+            Self::ProfilePublic => "profile_public",
+            Self::ProfileConfidential => "profile_confidential",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +318,7 @@ pub enum ClientValidationError {
     PublicClientCannotHaveClientSecret,
     ConfidentialClientRequiresSecret,
     InvalidRedirectUri(String),
+    InvalidLoginProfile,
 }
 
 fn is_loopback_redirect(value: &str) -> bool {

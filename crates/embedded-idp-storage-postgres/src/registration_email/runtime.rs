@@ -37,6 +37,13 @@ impl<C: RegistrationEmailCrypto + 'static> RegistrationEmailService
         &self,
         cmd: RegistrationEmailCommand,
     ) -> Result<RegistrationEmailAccepted, RegistrationEmailError> {
+        self.register_with_username(cmd, None)
+    }
+    fn register_with_username(
+        &self,
+        cmd: RegistrationEmailCommand,
+        username: Option<String>,
+    ) -> Result<RegistrationEmailAccepted, RegistrationEmailError> {
         let email = CanonicalRegistrationEmail::parse(cmd.email.expose_secret())?;
         let name = cmd.display_name.as_ref().map(|v| v.expose_secret());
         if name.is_some_and(|s| {
@@ -44,11 +51,14 @@ impl<C: RegistrationEmailCrypto + 'static> RegistrationEmailService
         }) {
             return Err(RegistrationEmailError::InvalidInput("display_name"));
         }
-        let payload = fields(&[
+        let mut payload = fields(&[
             email.identity().as_bytes(),
             cmd.password.expose_secret().as_bytes(),
             name.unwrap_or("").as_bytes(),
         ]);
+        if let Some(alias) = &username {
+            payload.extend(fields(&[alias.as_bytes()]));
+        }
         let digest = self.crypto.request_digest(
             &self.scope,
             RegistrationEmailOperationKind::Register,
@@ -79,13 +89,14 @@ impl<C: RegistrationEmailCrypto + 'static> RegistrationEmailService
             .password_budget
             .try_registration()
             .map_err(RegistrationEmailError::Store)?;
-        let prepared = PreparedRegistrationEmail::prepare(
+        let prepared = PreparedRegistrationEmail::prepare_with_username(
             &self.scope,
             self.crypto.as_ref(),
             cmd.operation,
             email.identity(),
             &cmd.password,
             name,
+            username.as_deref(),
         )?;
         self.register(&prepared)
     }

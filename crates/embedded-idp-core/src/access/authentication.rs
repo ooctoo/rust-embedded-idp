@@ -100,6 +100,8 @@ pub struct TenantSelectionRecord {
 }
 #[derive(Clone)]
 pub struct TenantLoginIdentity {
+    /// Rechecked after password verification so a credential retirement during that work wins.
+    pub credentials_version: u64,
     pub id: String,
     pub password_hash: SecretString,
     pub active: bool,
@@ -140,12 +142,27 @@ impl From<TokenError> for TenantAuthError {
 pub trait TenantAuthTransaction {
     /// Sorted, deduplicated shared tenant locks; call before any account/ticket locks.
     fn lock_tenants(&mut self, tenant_ids: &[String]) -> Result<(), StoreError>;
+    fn lock_login_identity(
+        &mut self,
+        _fixed_tenant: Option<&str>,
+        identifier: &str,
+    ) -> Result<Option<TenantLoginIdentity>, StoreError> {
+        self.lock_account_by_email(identifier)
+    }
     fn lock_account_by_email(
         &mut self,
         email: &str,
     ) -> Result<Option<TenantLoginIdentity>, StoreError>;
     fn lock_account(&mut self, account_id: &str)
         -> Result<Option<TenantLoginIdentity>, StoreError>;
+    /// Display metadata for an already authenticated management session.
+    fn management_account_profile(
+        &mut self,
+        _tenant: &str,
+        _account: &str,
+    ) -> Result<Option<TenantUserProfile>, StoreError> {
+        Ok(None)
+    }
     fn client_exists(&mut self, client_id: &str) -> Result<bool, StoreError>;
     fn tenant(&mut self, tenant_id: &str) -> Result<Option<Tenant>, StoreError>;
     fn membership(
@@ -164,11 +181,22 @@ pub trait TenantAuthTransaction {
     ) -> Result<Option<TenantSelectionRecord>, StoreError>;
     fn insert_selection(&mut self, record: &TenantSelectionRecord) -> Result<(), StoreError>;
     fn consume_selection(&mut self, id: &str, now: SystemTime) -> Result<(), StoreError>;
+    /// Recheck the current tenant-management grant while the actor and tenant are locked.
+    fn has_tenant_management_grant(
+        &mut self,
+        tenant_id: &str,
+        account_id: &str,
+    ) -> Result<bool, StoreError>;
     fn list_tenants(
         &mut self,
         account_id: &str,
+        purpose: AccessTokenPurpose,
         page: &AccessPageRequest,
     ) -> Result<Vec<SubjectTenant>, StoreError>;
+    /// Dedicated channel clients are bound to one tenant and cannot select another.
+    fn client_allows_tenant_selection(&mut self, _client: &str) -> Result<bool, StoreError> {
+        Ok(true)
+    }
     /// Current device/key/binding snapshot for a session. Called after the domain
     /// and account locks. Revocation writes must follow the same lock protocol.
     fn session_device(
@@ -204,6 +232,14 @@ pub trait TenantAuthStore: Send + Sync {
         mode: TenancyMode,
         email: &str,
     ) -> Result<Option<TenantLoginIdentity>, TenantAuthError>;
+    fn credential_snapshot_for_login(
+        &self,
+        mode: TenancyMode,
+        _fixed_tenant: Option<&str>,
+        identifier: &str,
+    ) -> Result<Option<TenantLoginIdentity>, TenantAuthError> {
+        self.credential_snapshot_by_email(mode, identifier)
+    }
     /// Read Committed, shared access_state lock and mode/bootstrap check before
     /// callback. Core then locks domains -> account -> ticket. Commit only on Ok.
     fn auth_transaction<R>(
@@ -216,6 +252,11 @@ pub trait TenantAuthStore: Send + Sync {
 pub struct TenantLoginCapabilities {
     pub mode: TenancyMode,
     pub policy: LoginTenantPolicy,
+}
+
+pub struct BusinessSubjectAuthorization {
+    pub actor: AccessActor,
+    pub scopes: Vec<String>,
 }
 
 /// HTTP adapters depend on this object-safe service; no database rules in handlers.
@@ -233,6 +274,15 @@ pub trait TenantAuthenticationService: Send + Sync {
         tenant_id: String,
     ) -> Result<TenantLoginSession, TenantAuthError>;
     fn authenticate(&self, access_token: SecretString) -> Result<AccessActor, TenantAuthError>;
+    fn authenticate_business_subject(
+        &self,
+        access_token: SecretString,
+    ) -> Result<BusinessSubjectAuthorization, TenantAuthError> {
+        Ok(BusinessSubjectAuthorization {
+            actor: self.authenticate(access_token)?,
+            scopes: Vec::new(),
+        })
+    }
     fn begin_switch(
         &self,
         access_token: SecretString,
@@ -392,25 +442,20 @@ where
     C: Clock,
     I: IdGenerator,
 {
-    fn login_with_device_step(
+    fn verified_login_snapshot(
         &self,
-        command: TenantPasswordLogin,
-        attach: impl FnOnce(
-            &mut S::Transaction<'_>,
-            &str,
-            &str,
-            &str,
-        ) -> Result<Option<String>, TenantAuthError>,
-    ) -> Result<TenantLoginOutcome, TenantAuthError> {
+        command: &TenantPasswordLogin,
+        fixed_tenant: Option<&str>,
+    ) -> Result<TenantLoginIdentity, TenantAuthError> {
         if command.email.trim().is_empty()
             || command.password.expose_secret().is_empty()
             || command.password.expose_secret().chars().count() > self.config.password_max_length
         {
             return Err(TenantAuthError::InvalidCredentials);
         }
-        let snapshot = self
-            .store
-            .credential_snapshot_by_email(self.mode, &command.email)?;
+        let snapshot =
+            self.store
+                .credential_snapshot_for_login(self.mode, fixed_tenant, &command.email)?;
         let permit = self.password_work.try_login()?;
         let password_valid = verify_password_or_dummy(
             snapshot
@@ -423,21 +468,52 @@ where
         if !snapshot.active || !password_valid {
             return Err(TenantAuthError::InvalidCredentials);
         }
-
+        Ok(snapshot)
+    }
+    fn recheck_login_snapshot(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        command: &TenantPasswordLogin,
+        fixed_tenant: Option<&str>,
+        snapshot: &TenantLoginIdentity,
+    ) -> Result<TenantLoginIdentity, TenantAuthError> {
+        let account = tx
+            .lock_login_identity(fixed_tenant, &command.email)?
+            .ok_or(TenantAuthError::InvalidCredentials)?;
+        if account.id != snapshot.id
+            || account.credentials_version != snapshot.credentials_version
+            || account.active != snapshot.active
+            || account.password_hash.expose_secret() != snapshot.password_hash.expose_secret()
+            || !tx.client_exists(&self.entry.client_id)?
+        {
+            return Err(TenantAuthError::InvalidCredentials);
+        }
+        Ok(account)
+    }
+    fn login_with_device_step(
+        &self,
+        command: TenantPasswordLogin,
+        attach: impl FnOnce(
+            &mut S::Transaction<'_>,
+            &str,
+            &str,
+            &str,
+        ) -> Result<Option<String>, TenantAuthError>,
+    ) -> Result<TenantLoginOutcome, TenantAuthError> {
+        let fixed_tenant = match (&self.entry.policy, self.purpose) {
+            (LoginTenantPolicy::Fixed { tenant_id }, AccessTokenPurpose::Business)
+                if tenant_id != SYSTEM_TENANT_ID =>
+            {
+                Some(tenant_id.as_str())
+            }
+            _ => None,
+        };
+        let snapshot = self.verified_login_snapshot(&command, fixed_tenant)?;
         self.store.auth_transaction(self.mode, |tx| {
             if let LoginTenantPolicy::Fixed { tenant_id } = &self.entry.policy {
                 tx.lock_tenants(&[tenant_id.clone()])?;
             }
-            let account = tx
-                .lock_account_by_email(&command.email)?
-                .ok_or(TenantAuthError::InvalidCredentials)?;
-            if account.id != snapshot.id
-                || account.active != snapshot.active
-                || account.password_hash.expose_secret() != snapshot.password_hash.expose_secret()
-                || !tx.client_exists(&self.entry.client_id)?
-            {
-                return Err(TenantAuthError::InvalidCredentials);
-            }
+            let account = self.recheck_login_snapshot(tx, &command, fixed_tenant, &snapshot)?;
             match &self.entry.policy {
                 LoginTenantPolicy::Fixed { tenant_id } => {
                     if !self.require_member(tx, tenant_id, &account.id)? {
@@ -574,7 +650,10 @@ where
                 m.tenant_id == tenant
                     && m.subject_id == account
                     && m.status == MembershipStatus::Active
-            }))
+            })
+            && (self.purpose != AccessTokenPurpose::Management
+                || tenant == SYSTEM_TENANT_ID
+                || tx.has_tenant_management_grant(tenant, account)?))
     }
     fn issue_session(
         &self,
@@ -762,6 +841,9 @@ where
         source: Option<SelectionSource>,
         now: SystemTime,
     ) -> Result<TenantSelectionTicket, TenantAuthError> {
+        if !tx.client_allows_tenant_selection(&self.entry.client_id)? {
+            return Err(TenantAuthError::InvalidSelection);
+        }
         let ticket = self.generator.generate_refresh_token()?;
         let digest = self.digester.digest_refresh_token(ticket.expose_secret())?;
         let expires_at = now
@@ -791,6 +873,30 @@ where
             return Err(TenantAuthError::InvalidSelection);
         }
         Ok(())
+    }
+    fn read_selection_tenants(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        account_id: &str,
+        page: AccessPageRequest,
+    ) -> Result<AccessPage<SubjectTenant>, TenantAuthError> {
+        let scope = AccessListScope::tenant_selection(account_id, self.purpose);
+        page.validate(&scope)?;
+        let rows = tx.list_tenants(account_id, self.purpose, &page)?;
+        if rows.iter().any(|r| {
+            r.tenant.id == SYSTEM_TENANT_ID
+                || r.membership.subject_id != account_id
+                || r.membership.tenant_id != r.tenant.id
+                || r.membership.status == MembershipStatus::Removed
+                || (self.purpose == AccessTokenPurpose::Management
+                    && (r.membership.status != MembershipStatus::Active
+                        || r.tenant.status != TenantStatus::Active))
+        }) {
+            return Err(AccessError::InvalidStoreResponse.into());
+        }
+        Ok(finish_page(rows, page, scope, |r| {
+            vec![r.tenant.id.clone()]
+        })?)
     }
     fn require_session_identity(
         &self,
@@ -851,6 +957,9 @@ where
         digest: &[u8; 32],
         target: Option<&str>,
     ) -> Result<TenantSelectionRecord, TenantAuthError> {
+        if !tx.client_allows_tenant_selection(&self.entry.client_id)? {
+            return Err(TenantAuthError::InvalidSelection);
+        }
         let hint = tx
             .find_selection(digest)?
             .ok_or(TenantAuthError::InvalidSelection)?;
@@ -1049,22 +1158,7 @@ where
             .map_err(|_| TenantAuthError::InvalidSelection)?;
         self.store.auth_transaction(self.mode, |tx| {
             let record = self.selection(tx, &digest, None)?;
-            let scope = AccessListScope::SubjectTenants {
-                subject_id: record.account_id.clone(),
-            };
-            page.validate(&scope)?;
-            let rows = tx.list_tenants(&record.account_id, &page)?;
-            if rows.iter().any(|r| {
-                r.tenant.id == SYSTEM_TENANT_ID
-                    || r.membership.subject_id != record.account_id
-                    || r.membership.tenant_id != r.tenant.id
-                    || r.membership.status == MembershipStatus::Removed
-            }) {
-                return Err(AccessError::InvalidStoreResponse.into());
-            }
-            Ok(finish_page(rows, page, scope, |r| {
-                vec![r.tenant.id.clone()]
-            })?)
+            self.read_selection_tenants(tx, &record.account_id, page)
         })
     }
     fn select_tenant(
@@ -1078,6 +1172,35 @@ where
         let token = self.validate_token(&access_token)?;
         self.store
             .auth_transaction(self.mode, |tx| self.locked_token(tx, &token))
+    }
+    fn authenticate_business_subject(
+        &self,
+        access_token: SecretString,
+    ) -> Result<BusinessSubjectAuthorization, TenantAuthError> {
+        let token = self.validate_token(&access_token)?;
+        if self.purpose != AccessTokenPurpose::Business {
+            return Err(TenantAuthError::InvalidSession);
+        }
+        self.store.auth_transaction(self.mode, |tx| {
+            let actor = self.locked_token(tx, &token)?;
+            let session = tx
+                .session(&actor.tenant_id, &actor.session_id)?
+                .ok_or(TenantAuthError::InvalidSession)?;
+            let persisted = session.scope.as_deref().unwrap_or("");
+            let scopes = token
+                .scope
+                .as_deref()
+                .unwrap_or("")
+                .split_ascii_whitespace()
+                .filter(|scope| {
+                    persisted
+                        .split_ascii_whitespace()
+                        .any(|granted| &granted == scope)
+                })
+                .map(str::to_owned)
+                .collect();
+            Ok(BusinessSubjectAuthorization { actor, scopes })
+        })
     }
     fn begin_switch(
         &self,

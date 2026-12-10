@@ -1,0 +1,17 @@
+.menu { position: relative; min-width: 0; max-width: 100%; width: fit-content; }
+.menu button.trigger {
+  display: inline-flex; align-items: center; max-width: 100%; min-height: 44px;
+  padding: 4px 8px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--embedded-idp-text, #23344d);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.menu button.trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
+  color: var(--embedded-idp-primary, #405b83); text-decoration: underline; text-underline-offset: .22em;
+}
+.trigger span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.popup { position: absolute; z-index: 2; top: calc(100% + 4px); inset-inline-end: 0; width: max-content; min-width: 100%; padding: 4px; border: 1px solid var(--embedded-idp-border, #dbe1ea); border-radius: 6px; background: var(--embedded-idp-surface, white); box-shadow: 0 4px 14px #23344d12; }
+.menu .popup button { width: 100%; min-height: 38px; padding: 7px 12px; color: var(--embedded-idp-text, #23344d); text-align: start; border: 0; border-radius: 3px; background: var(--embedded-idp-surface, white); font: inherit; cursor: pointer; }
+.menu .popup button:is(:focus-visible, :hover) { background: color-mix(in srgb, var(--embedded-idp-primary, #405b83) 9%, var(--embedded-idp-surface, #fff)); }
+.menu button:focus-visible { outline: 2px solid var(--embedded-idp-primary, #405b83); outline-offset: -2px; }
+.popup:has(.email) { max-width: min(300px, calc(100vw - 32px)); }
+.email { padding: 6px 12px 9px; margin-bottom: 4px; border-bottom: 1px solid var(--embedded-idp-border, #dbe1ea); color: #53647a; font-size: .875rem; overflow-wrap: anywhere; }

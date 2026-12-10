@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSPrope
 import { EmbeddedIdentityClient, IdentityError, type JoinedTenantPage, type MyRolePage } from "./client";
 import { AccountSecurityPanel, PasswordRecovery } from "./account-security";
 import { validateAccountSecurityFeatures, type AccountSecurityFeatures } from "./account-security-workflow";
+import { AccountMenu } from "./account-menu";
 import styles from "./auth.module.css";
 
 type Language = "zh-CN" | "en-US";
@@ -11,7 +12,7 @@ const copy = {
     signingIn: "正在登录…", choose: "选择租户", loadingTenants: "正在读取已加入的租户…", unavailable: "不可进入",
     enter: "进入", previous: "上一页", next: "下一页", page: "第", empty: "暂无可进入的租户，请联系管理员。",
     back: "返回登录", cancel: "取消切换，返回当前会话", switch: "切换租户", logout: "退出登录",
-    current: "当前身份", account: "用户 ID", tenant: "租户", system: "当前系统", note: "访问令牌仅保存在本页内存中，刷新后会尝试恢复浏览器会话。",
+    current: "当前身份", account: "用户 ID", tenant: "租户",
     fixed: "此入口只登录指定租户。", selectable: "验证账号后，选择已加入的租户。", disabled: "使用账号邮箱和密码登录。",
     verify: "校验会话", verified: "会话有效", error: "操作失败，请重试。", busy: "正在处理…",
     roles: "我的角色", loadingRoles: "正在读取角色…", noRoles: "当前租户暂无角色。", disabledRole: "已停用",
@@ -22,7 +23,7 @@ const copy = {
     signingIn: "Signing in…", choose: "Choose a tenant", loadingTenants: "Loading your tenants…", unavailable: "Unavailable",
     enter: "Enter", previous: "Previous", next: "Next", page: "Page", empty: "No tenant is available. Contact an administrator.",
     back: "Back to sign in", cancel: "Cancel switch and return", switch: "Switch tenant", logout: "Sign out",
-    current: "Current identity", account: "User ID", tenant: "Tenant", system: "Current system", note: "The access token stays in this page's memory; a reload restores the browser session.",
+    current: "Current identity", account: "User ID", tenant: "Tenant",
     fixed: "This sign-in is limited to one tenant.", selectable: "Verify your account, then choose a tenant you have joined.", disabled: "Sign in with your account email and password.",
     verify: "Check session", verified: "Session active", error: "The operation failed. Please try again.", busy: "Working…",
     roles: "My roles", loadingRoles: "Loading roles…", noRoles: "No roles in this tenant.", disabledRole: "Disabled",
@@ -161,7 +162,7 @@ export function EmbeddedAuth({ client, businessId, language = "zh-CN", className
           {page.tenants.map(tenant => {
             const available = tenant.status === "active" && tenant.membership_status === "active";
             return <li key={tenant.tenant_id}>
-              <div><strong>{tenant.name}</strong><small>{tenant.tenant_id}</small></div>
+              <div><strong>{tenant.name}</strong>{tenant.tenant_id !== tenant.name && <small>{tenant.tenant_id}</small>}</div>
               <button type="button" disabled={!available || busy || tenantLoading} onClick={() => void run(() => client.selectTenant(tenant.tenant_id))}>
                 {available ? t.enter : t.unavailable}
               </button>
@@ -176,9 +177,13 @@ export function EmbeddedAuth({ client, businessId, language = "zh-CN", className
       </>}
       <button type="button" className={styles.secondary} disabled={busy} onClick={() => { setError(""); client.cancelSelection(); }}>{state.session ? t.cancel : t.back}</button>
     </div> : state.session ? <div>
-      <h2>{t.current}</h2>
+      <div className={styles.heading}><h2>{t.current}</h2><AccountMenu name={state.loginName || (language === "zh-CN" ? "我的账号" : "My account")}
+        logoutLabel={t.logout} disabled={busy} onLogout={() => void run(async () => {
+          if (beforeSessionChange && !await beforeSessionChange()) return;
+          if (activeClient.current === client) await client.logout();
+        })} /></div>
       <dl className={styles.identity}>
-        <div><dt>{state.capabilities.tenancy_enabled ? t.tenant : t.system}</dt><dd>{state.capabilities.tenancy_enabled ? state.session.tenant_id : t.system}</dd></div>
+        {state.capabilities.tenancy_enabled && <div><dt>{t.tenant}</dt><dd>{state.session.tenant_id}</dd></div>}
         <div><dt>{t.account}</dt><dd>{state.session.account_id}</dd></div>
       </dl>
       {businessId && <><h3>{t.roles}</h3>
@@ -186,7 +191,7 @@ export function EmbeddedAuth({ client, businessId, language = "zh-CN", className
       {rolePage?.key === roleKey && <>
         {rolePage.page.items.length === 0 && <p>{t.noRoles}</p>}
         <ul className={styles.tenants}>
-          {rolePage.page.items.map(role => <li key={role.role_id}><div><strong>{role.name}</strong><small>{role.key}{role.status === "disabled" ? ` · ${t.disabledRole}` : ""}</small></div></li>)}
+          {rolePage.page.items.map(role => <li key={role.role_id}><div><strong>{role.name}</strong>{(role.key !== role.name || role.status === "disabled") && <small>{[role.key !== role.name ? role.key : "", role.status === "disabled" ? t.disabledRole : ""].filter(Boolean).join(" · ")}</small>}</div></li>)}
         </ul>
         {(roleCursors.length > 1 || rolePage.page.has_more) && <nav className={styles.pagination} aria-label={t.roles}>
           <button type="button" disabled={roleCursors.length === 1 || roleLoading} onClick={() => setRoleCursors(v => v.slice(0, -1))}>{t.previous}</button>
@@ -203,11 +208,6 @@ export function EmbeddedAuth({ client, businessId, language = "zh-CN", className
           if (activeClient.current !== client) return;
           await client.beginSwitch();
         })}>{t.switch}</button>}
-        <button type="button" className={styles.secondary} disabled={busy} onClick={() => void run(async () => {
-          if (beforeSessionChange && !await beforeSessionChange()) return;
-          if (activeClient.current !== client) return;
-          await client.logout();
-        })}>{t.logout}</button>
       </div>
     </div> : <div>
       <h2>{t.login}</h2>
@@ -223,7 +223,6 @@ export function EmbeddedAuth({ client, businessId, language = "zh-CN", className
         <button type="button" className={styles.secondary} disabled={busy} onClick={() => void run(() => changeSecurityView("panel"))}>{t.checkSecurity}</button>
         {securityFeatures.recovery && <button type="button" className={styles.secondary} disabled={busy} onClick={() => void run(() => changeSecurityView("recovery"))}>{t.recoverPassword}</button>}
       </div>}
-      <p className={styles.helper}>{client.supportsRestore() ? t.note : language === "zh-CN" ? "凭证仅保存在本页内存中，刷新后需重新登录。" : "Credentials stay in memory. Sign in again after a reload."}</p>
     </div>}
   </section>;
 }

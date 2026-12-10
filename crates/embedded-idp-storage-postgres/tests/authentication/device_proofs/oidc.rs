@@ -65,6 +65,7 @@ fn request(scope: &str) -> TenantAuthorizationRequest {
 }
 fn exchange(code: SecretString) -> TenantCodeExchange {
     TenantCodeExchange {
+        browser_origin: None,
         grant_type: "authorization_code".into(),
         client_id: "web".into(),
         code,
@@ -181,7 +182,7 @@ fn tenant_oidc_exchange_is_single_use_and_keeps_scope_on_refresh_and_switch() {
             .authorize(actor(&narrow.login.session), request("openid"))
             .is_err());
         let TenantRefreshOutcome::Rotated { session, tokens } = entry(&db, tenant)
-            .rotate_refresh(narrow.login.tokens.refresh_token)
+            .rotate_refresh(narrow.login.tokens.refresh_token.unwrap())
             .unwrap()
         else {
             panic!()

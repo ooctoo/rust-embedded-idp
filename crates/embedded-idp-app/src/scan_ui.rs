@@ -28,6 +28,7 @@ pub(crate) fn scan_reference_ui_router_for_entry(
         mount_prefix
     };
     let page = PAGE
+        .replace("/* scan styles */", include_str!("scan_ui.css"))
         .replace(
             "<!--browser-config-->",
             &crate::admin_ui::browser_config_meta(&config),
@@ -77,15 +78,35 @@ async fn asset(Path(asset): Path<String>) -> Response {
 const PAGE: &str = r#"<!doctype html>
 <html lang="en"><meta charset="utf-8"><!--browser-config--><meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Device scan login reference</title>
-<style>body{font:16px system-ui;max-width:48rem;margin:2rem auto;padding:0 1rem}input,button{font:inherit;padding:.5rem;margin:.25rem 0;width:100%;box-sizing:border-box}pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem}button{cursor:pointer}</style>
-<h1>Device scan login reference</h1><p>This is a same-origin development reference. It renders QR and Code 128 locally; it does not validate scanner hardware.</p>
-<section id="login"><h2>Business sign-in</h2><p>Use the ordinary employee business account. This page does not use an administration session.</p><input id="email" autocomplete="username" placeholder="Email"><input id="password" type="password" autocomplete="current-password" placeholder="Password"><button id="signIn">Sign in</button></section>
-<section id="tenant" hidden><h2>Choose tenant</h2><p>The normal business sign-in requires a tenant choice.</p><input id="tenantId" autocomplete="off" placeholder="Tenant ID"><button id="chooseTenant">Continue</button></section>
-<p id="mode"></p><pre id="identity">Business sign-in is required.</pre><button id="signOut">Sign out</button>
-<section><h2>Scan a device display code</h2><input id="display" autocomplete="off" placeholder="D1.…"><button id="attach">Show device and confirm</button></section>
-<section><h2>Show a phone code to a device</h2><button id="phone">Create phone display code</button><pre id="code"></pre></section>
-<section id="confirm" hidden><h2>Confirm target</h2><pre id="details"></pre><button id="approve">Approve this exact device</button><button id="deny">Deny</button><button id="cancel">Cancel this authorization</button><button id="status">Refresh status</button></section><section id="pending" hidden><button id="inspect">Check the scanned target, then confirm</button><button id="pendingCancel">Cancel this authorization</button></section>
-<div id="qr" aria-label="QR code"></div><div id="barcode" aria-label="Code 128 barcode"></div><pre id="result" aria-live="polite"></pre>
+<style>/* scan styles */</style>
+<main>
+<header><div class="masthead"><h1>Device scan login</h1>
+  <div class="account-menu" hidden id="account"><button type="button" class="secondary" id="accountName" aria-haspopup="menu" aria-controls="accountActions" aria-expanded="false">My account</button>
+    <div role="menu" id="accountActions" aria-labelledby="accountName" hidden><button type="button" role="menuitem" class="secondary" id="signOut">Sign out</button></div>
+  </div></div><p id="mode"></p></header>
+<section id="login">
+  <h2>Business sign-in</h2>
+  <p>Sign in with your employee account to authorize a device.</p>
+  <form id="businessLogin">
+    <label for="email">Email or username</label><input id="email" autocomplete="username" required>
+    <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+    <button id="signIn" type="submit">Sign in</button>
+  </form>
+</section>
+<section id="tenant" hidden><h2>Choose tenant</h2>
+  <form id="tenantChoice"><label for="tenantId">Tenant ID</label><input id="tenantId" autocomplete="off" required><button id="chooseTenant" type="submit">Continue</button></form>
+</section>
+<div id="workspace" hidden>
+  <section><h2>Current session</h2><pre id="identity"></pre></section>
+  <section><h2>Scan a device display code</h2><label for="display">Device code</label><input id="display" autocomplete="off" placeholder="D1.…"><button id="attach">Show device and confirm</button></section>
+  <section><h2>Show a phone code to a device</h2><button id="phone">Create phone display code</button><pre id="code"></pre>
+    <div id="qr" aria-label="QR code"></div><div id="barcode" aria-label="Code 128 barcode"></div>
+  </section>
+  <section id="confirm" hidden><h2>Confirm target</h2><pre id="details"></pre><div class="actions"><button id="approve">Approve this exact device</button><button class="secondary" id="deny">Deny</button><button class="secondary" id="cancel">Cancel this authorization</button><button class="secondary" id="status">Refresh status</button></div></section>
+  <section id="pending" hidden><div class="actions"><button id="inspect">Check the scanned target, then confirm</button><button class="secondary" id="pendingCancel">Cancel this authorization</button></div></section>
+</div>
+<pre id="result" aria-live="polite"></pre>
+</main>
 <script type="module">
 import __SCAN_ASSET_URL__;
 const {EmbeddedIdentityClient,secureRandomUuid:uuid}=window.EmbeddedIdpScanCode;
@@ -95,8 +116,8 @@ const root=__SCAN_BROWSER_ROOT__, h={'content-type':'application/json','x-embedd
 let expected, confirmation, entryId, grantId, blocked=false;
 const out=x=>document.querySelector('#result').textContent=typeof x==='string'?x:JSON.stringify(x,null,2);
 function clearTarget(){confirmation=undefined;grantId=undefined;document.querySelector('#confirm').hidden=true;document.querySelector('#pending').hidden=true;for(const id of ['qr','barcode'])window.EmbeddedIdpScanCode.clear(document.querySelector('#'+id));for(const id of ['code','details'])document.querySelector('#'+id).replaceChildren();}
-function requireLogin(){blocked=true;expected=undefined;clearTarget();document.querySelector('#identity').textContent='Business sign-in is required.';document.querySelector('#login').hidden=false;}
-client.subscribe(()=>{const snapshot=client.getSnapshot();if(JSON.stringify(expected)!==JSON.stringify(snapshot.session)){clearTarget();expected=snapshot.session;}document.querySelector('#tenant').hidden=!snapshot.selecting;if(!snapshot.session&&!snapshot.selecting)requireLogin();});
+function requireLogin(){document.querySelector('#account').hidden=true;setMenu(false);document.querySelector('#workspace').hidden=true;blocked=true;expected=undefined;clearTarget();document.querySelector('#identity').textContent='Business sign-in is required.';document.querySelector('#login').hidden=false;}
+client.subscribe(()=>{const snapshot=client.getSnapshot();if(JSON.stringify(expected)!==JSON.stringify(snapshot.session)){clearTarget();expected=snapshot.session;}document.querySelector('#tenant').hidden=!snapshot.selecting;if(snapshot.selecting)document.querySelector('#login').hidden=true;if(!snapshot.session&&!snapshot.selecting)requireLogin();});
 async function post(path,body={}) {
   if(blocked||!expected)throw new Error('Business sign-in is required.');
   await client.accessToken(); // Enforces the local access deadline, without refreshing in development mode.
@@ -111,15 +132,31 @@ async function loadContext() {
   const x=await post('/context');
   if(!expected||['tenant_id','account_id','session_id','client_id'].some(k=>x[k]!==expected[k])){requireLogin();throw new Error('Browser identity mismatch.');}
   entryId=x.entry?.entry_id;
+  document.querySelector('#accountName').textContent=client.getSnapshot().loginName || 'My account';
+  document.querySelector('#account').hidden=false;
   document.querySelector('#identity').textContent=`Current person: ${x.account_id}\nTenant: ${x.tenant_id}\nSource client: ${x.client_id}\nAllowed modes: ${(x.entry?.modes||[]).join(', ')}`;
-  document.querySelector('#login').hidden=true;document.querySelector('#tenant').hidden=true;
+  document.querySelector('#login').hidden=true;document.querySelector('#tenant').hidden=true;document.querySelector('#workspace').hidden=false;
 }
 async function signedIn(){expected=client.getSnapshot().session;blocked=!expected;if(expected)await loadContext();}
-const act=operation=>async()=>{try{await operation()}catch(e){out(e.message)}};
+const act=operation=>async event=>{event.preventDefault();try{await operation()}catch(e){out(e.message)}};
 document.querySelector('#mode').textContent=client.isDevelopmentMode()?'Local HTTP development login: reload or expiry requires sign-in. Use the phone system scanner to open a device link.':'Full browser session mode.';
-document.querySelector('#signIn').onclick=act(async()=>{await client.login(document.querySelector('#email').value,document.querySelector('#password').value);document.querySelector('#password').value='';await signedIn()});
-document.querySelector('#chooseTenant').onclick=act(async()=>{await client.selectTenant(document.querySelector('#tenantId').value);await signedIn()});
-document.querySelector('#signOut').onclick=act(async()=>{await client.logout();requireLogin();out('Signed out.');});
+document.querySelector('#businessLogin').onsubmit=act(async()=>{await client.login(document.querySelector('#email').value,document.querySelector('#password').value);document.querySelector('#password').value='';await signedIn()});
+document.querySelector('#tenantChoice').onsubmit=act(async()=>{await client.selectTenant(document.querySelector('#tenantId').value);await signedIn()});
+function setMenu(open) {
+  const trigger=document.querySelector('#accountName');
+  trigger.setAttribute('aria-expanded',String(open));
+  document.querySelector('#accountActions').hidden=!open;
+  if(open)document.querySelector('#signOut').focus();
+}
+const accountMenu=document.querySelector('#account'), accountTrigger=document.querySelector('#accountName');
+accountTrigger.onclick=()=>setMenu(accountTrigger.getAttribute('aria-expanded')!=='true');
+accountMenu.onkeydown=event=>{
+  if(event.key==='Escape'){setMenu(false);accountTrigger.focus();}
+  if(event.target===accountTrigger && ['ArrowDown','ArrowUp'].includes(event.key)){event.preventDefault();setMenu(true);}
+};
+accountMenu.onfocusout=event=>{if(!accountMenu.contains(event.relatedTarget))setMenu(false)};
+document.addEventListener('pointerdown',event=>{if(!accountMenu.contains(event.target))setMenu(false)});
+document.querySelector('#signOut').onclick=act(async()=>{setMenu(false);await client.logout();requireLogin();out('Signed out.');});
 const fragment=new URLSearchParams(location.hash.slice(1));const fragmentCode=fragment.get('code');if(fragmentCode&&fragmentCode.startsWith('D1.')){document.querySelector('#display').value=fragmentCode;history.replaceState(null,'',location.pathname+location.search);}
 await client.loadCapabilities();
 if(client.supportsRestore()){try{await client.restore();await signedIn()}catch{requireLogin();}}

@@ -600,7 +600,7 @@ fn eligible_account(
     if context.flow.snapshot_credential_version != Some(account.credential_version) {
         return Ok(None);
     }
-    if account.active && account.has_active_membership && !account.has_effective_security_admin {
+    if account.permits_password_recovery() {
         Ok(Some(account.clone()))
     } else {
         Ok(None)
@@ -626,9 +626,7 @@ fn same_snapshot(
         && verified.account.account_id == current_account.account_id
         && verified.account.credential_version == current_account.credential_version
         && verified.account.email.expose_secret() == current_account.email.expose_secret()
-        && current_account.active
-        && current_account.has_active_membership
-        && !current_account.has_effective_security_admin
+        && current_account.permits_password_recovery()
 }
 
 fn completion_payload(command: &RecoveryCompleteCommand) -> Result<Vec<u8>, AccessError> {

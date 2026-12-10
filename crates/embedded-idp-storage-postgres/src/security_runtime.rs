@@ -2,7 +2,7 @@ use embedded_idp_core::{access::TenancyMode, StoreError};
 
 use crate::{
     security_foundation::{check_in_transaction, mode_name, validate_authority},
-    PgExecutor, PostgresStorageAdapter, ACCESS_SCHEMA_VERSION,
+    PgExecutor, PostgresStorageAdapter,
 };
 
 const VERSION: &str = "security_runtime_v1";
@@ -91,12 +91,14 @@ fn target_fingerprint(
     authority: &str,
     foundation_layout: &str,
 ) -> Result<String, StoreError> {
+    let state = format!("select module_version from {schema}.access_state where singleton");
+    let base_version: String = tx.query_one(&state, &[]).map_err(db_error)?.get(0);
     let ddl = DDL.replace("__SCHEMA__", schema);
     let canonical = format!(
         "security-runtime-plan-v1\nschema={schema}\nmode={}\nauthority={}\nbase={}\nfoundation={foundation_layout}\nddl={ddl}",
         mode_name(mode),
         authority,
-        ACCESS_SCHEMA_VERSION,
+        base_version,
     );
     let row = tx
         .query_one(

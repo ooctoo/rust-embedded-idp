@@ -1958,10 +1958,7 @@ pub(crate) fn decode_client(row: Row) -> Result<OidcClient, StoreError> {
 }
 
 fn encode_client_type(value: OidcClientType) -> &'static str {
-    match value {
-        OidcClientType::PublicDesktop => "public_desktop",
-        OidcClientType::ConfidentialWeb => "confidential_web",
-    }
+    value.as_str()
 }
 
 fn decode_authorization_code(row: Row) -> Result<AuthorizationCodeRecord, StoreError> {
@@ -2134,6 +2131,8 @@ pub(crate) fn decode_refresh_revocation_reason(
 
 fn decode_client_type(value: String) -> Result<OidcClientType, StoreError> {
     match value.as_str() {
+        "profile_public" => Ok(OidcClientType::ProfilePublic),
+        "profile_confidential" => Ok(OidcClientType::ProfileConfidential),
         "public_desktop" => Ok(OidcClientType::PublicDesktop),
         "confidential_web" => Ok(OidcClientType::ConfidentialWeb),
         _ => Err(StoreError::Backend(format!("unknown client type: {value}"))),

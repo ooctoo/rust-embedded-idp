@@ -21,10 +21,17 @@ mod admin;
 mod authentication;
 mod bootstrap;
 mod device_operation;
+mod integration_decisions;
+pub mod integration_oauth;
+pub use integration_decisions::*;
 mod device_proof;
 mod management_preparation;
 mod model;
+mod onboarding;
+mod personal_account;
+mod personal_tenant_onboarding;
 mod query;
+pub use onboarding::*;
 mod registration;
 mod registration_email;
 mod scan_login;
@@ -38,6 +45,8 @@ pub use device_operation::*;
 pub use device_proof::*;
 pub use management_preparation::*;
 pub use model::*;
+pub use personal_account::*;
+pub use personal_tenant_onboarding::*;
 pub use query::*;
 pub use registration::*;
 pub use registration_email::*;
@@ -85,5 +94,6 @@ mod admin_tests;
 #[cfg(test)]
 mod authentication_tests;
 
+pub mod integration_credentials;
 #[cfg(test)]
 mod registration_tests;

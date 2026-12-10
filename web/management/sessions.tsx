@@ -1,5 +1,6 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Card, Drawer, Form, Input, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Form, Input, Select, Space, Table, Typography } from "antd";
 import { ManagementClient, ManagementError, type ManagedSession, type Member, type SessionFilter } from "./client";
 import { useCursorPage } from "./pagination";
 import { discardChanges, ReadState, SafeConfirm, useWriteFeedback, WriteFeedback } from "./workflow";
@@ -62,8 +63,8 @@ function SessionTable({ client, tenant, filter, disabled }: { client: Management
     <ReadState loading={result.loading} error={result.error} status={result.errorStatus} retry={result.reload} empty={!result.page?.items.length} emptyText="没有符合条件的会话">
     <Table<ManagedSession> rowKey="session_id" dataSource={result.page?.items ?? []} loading={result.loading} pagination={false} scroll={{ x: 900 }} locale={{ emptyText: result.error ? "未能读取会话" : "没有符合条件的会话" }} columns={[
       { title: "用户", dataIndex: "account_id" }, { title: "客户端 / 设备", render: (_, s) => <>{s.client_id}<br /><Typography.Text type="secondary">{s.device_id ?? "无设备"}</Typography.Text></> },
-      { title: "状态", dataIndex: "status", render: (status: ManagedSession["status"]) => <Tag>{statusLabel[status]}</Tag> }, { title: "创建时间", dataIndex: "created_at_unix_secs", render: (value: number) => time(value) },
-      { title: "操作", render: (_, s) => <Button disabled={disabled} onClick={event => { trigger.current = event.currentTarget; setSelected(s.session_id); }} aria-label={`查看会话 ${s.session_id}`}>详情</Button> },
+      { title: "状态", dataIndex: "status", render: (status: ManagedSession["status"]) => <ManagementStatus state={status}>{statusLabel[status]}</ManagementStatus> }, { title: "创建时间", dataIndex: "created_at_unix_secs", render: (value: number) => time(value) },
+      { title: "操作", render: (_, s) => <Button type="link" size="small" disabled={disabled} onClick={event => { trigger.current = event.currentTarget; setSelected(s.session_id); }} aria-label={`查看会话 ${s.session_id}`}>详情</Button> },
     ]} /></ReadState>{!result.loading && !result.error && result.controls}
     {selected && <SessionDrawer client={client} tenant={tenant} sessionId={selected} close={() => { setSelected(undefined); result.reload(); requestAnimationFrame(() => trigger.current?.focus()); }} />}
   </>;
@@ -118,8 +119,8 @@ export function SessionManagement({ client, tenant }: { client: ManagementClient
     } catch { if (mounted.current) setReadback("原用户会话读取失败，请重试当前页；写入仍锁定。"); }
     finally { if (mounted.current) setReading(false); }
   };
-  return <Card title="会话管理" className="management-card management-workflow-page">
-    <Typography.Paragraph type="secondary">所有操作只作用于{domainLabel}。单个撤销不影响其他会话；按用户撤销会覆盖该用户在{domainLabel}的全部客户端和设备会话。</Typography.Paragraph>
+  return <Card className="management-card management-workflow-page">
+    <Typography.Paragraph type="secondary">按用户撤销会结束该用户在{domainLabel}的全部客户端和设备会话。</Typography.Paragraph>
     {error && <Alert type="error" role="alert" message={error} />}
     <WriteFeedback state={write} />
     {notice && <Alert type="success" role="status" message={notice} />}

@@ -92,6 +92,77 @@ pub(super) fn management(
 }
 
 #[test]
+fn governance_scope_lists_only_manageable_tenants_and_rechecks_each_entry() {
+    let store = seed();
+    {
+        let mut data = store.0.lock().unwrap();
+        let mut tenant = data.tenants["t1"].clone();
+        tenant.id = "t3".into();
+        data.tenants.insert(tenant.id.clone(), tenant);
+        data.members.push(m("t3", "a"));
+    }
+    let management = management(
+        TenancyMode::Enabled,
+        LoginTenantPolicy::ChooseAfterAuthentication,
+        store.clone(),
+    );
+    let business = svc(LoginTenantPolicy::ChooseAfterAuthentication, store.clone());
+    let TenantLoginOutcome::SelectionRequired(ticket) = management.login(login()).unwrap() else {
+        panic!()
+    };
+    let TenantLoginOutcome::SelectionRequired(other) = business.login(login()).unwrap() else {
+        panic!()
+    };
+    let page = management
+        .list_tenants(ticket.ticket.clone(), AccessPageRequest::default())
+        .unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|r| r.tenant.id.as_str())
+            .collect::<Vec<_>>(),
+        ["t1", "t2"]
+    );
+    let business_page = business
+        .list_tenants(other.ticket.clone(), AccessPageRequest::default())
+        .unwrap();
+    assert_eq!(business_page.items.len(), 3);
+    assert!(management
+        .select_tenant(ticket.ticket.clone(), "t3".into())
+        .is_err());
+    assert!(business.select_tenant(other.ticket, "t3".into()).is_ok());
+    let fixed = self::management(
+        TenancyMode::Enabled,
+        LoginTenantPolicy::Fixed {
+            tenant_id: "t3".into(),
+        },
+        store.clone(),
+    );
+    assert!(fixed.login(login()).is_err());
+    let session = management
+        .select_tenant(ticket.ticket, "t1".into())
+        .unwrap();
+    let switch = management
+        .begin_switch(session.tokens.access_token.clone())
+        .unwrap();
+    store
+        .0
+        .lock()
+        .unwrap()
+        .managed_tenants
+        .retain(|id| id != "t1");
+    assert!(management
+        .select_tenant(switch.ticket, "t2".into())
+        .is_err());
+    assert!(management
+        .authenticate(session.tokens.access_token, "request".into())
+        .is_err());
+    assert!(management
+        .rotate_refresh(session.tokens.refresh_token)
+        .is_err());
+}
+
+#[test]
 fn isolated_management_browser_selection_keeps_channel_and_purpose_boundaries() {
     let store = seed();
     let normal = management(
@@ -159,6 +230,14 @@ fn management_sessions_refresh_and_logout_are_separate_from_business_in_both_mod
             panic!()
         };
         assert_eq!(session.session.purpose, AccessTokenPurpose::Management);
+        assert_eq!(
+            admin
+                .session_info(session.tokens.access_token.clone())
+                .unwrap()
+                .account_name
+                .as_deref(),
+            Some("Account A")
+        );
         let context = admin
             .authenticate(session.tokens.access_token.clone(), "request".into())
             .unwrap();

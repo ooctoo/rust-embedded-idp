@@ -2,10 +2,11 @@
 
 ## Authority and scope
 
-Read `README.md`, `CONTRIBUTING.md`, and the relevant document under `docs/`
-before changing behavior. Security work must follow the current production
-security and device-proof documents; older v1 material is historical context
-unless a current document explicitly references it.
+Use [README.md](README.md) for product scope and read the contracts relevant
+to the affected behavior. For security and device-proof work, start with
+[the API contract index](docs/api/README.md), [signature policy](docs/post-quantum-signatures.md),
+and the applicable production-security document. Earlier v1 material is
+historical unless a current contract explicitly references it.
 
 This repository is an embeddable identity module plus a development/reference
 host. `embedded-idp-app` is not a production host. Historical development
@@ -52,22 +53,13 @@ tests, logs, or commits. Report vulnerabilities through the private process in
 
 ## Validation
 
-Use the narrowest relevant check first, then broaden when a change crosses
-crate or Web/Rust boundaries. The repository-wide baseline is:
+Start with the narrowest relevant check; broaden for cross-crate or Web/Rust
+changes. Commands live in [CONTRIBUTING.md](CONTRIBUTING.md#build-and-test) and
+[CI](.github/workflows/ci.yml); use `--locked` for Cargo.
 
-```sh
-pnpm --dir web install --frozen-lockfile
-pnpm --dir web build
-cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo test --workspace
-```
-
-Live Postgres checks are optional and require an explicit
-`EMBEDDED_IDP_TEST_PG_CONNECTION_URI`:
-
-```sh
-./scripts/run_live_postgres_checks.sh disabled
-```
-
-Do not make ordinary offline tests depend on a live database.
+For API changes, run `bash scripts/check_api_contracts.sh` (generated schemas
+and opt-in OpenAPI tests). Live PG requires an explicit
+`EMBEDDED_IDP_TEST_PG_CONNECTION_URI` and disposable database; privileges and
+isolated CI entries are in [CI quality lanes](CONTRIBUTING.md#ci-quality-lanes).
+Offline tests must not require a live database. Default-feature tests do not
+prove opt-in, live-database, browser or production acceptance.

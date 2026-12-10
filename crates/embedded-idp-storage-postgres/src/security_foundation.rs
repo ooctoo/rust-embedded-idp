@@ -1,6 +1,6 @@
 use embedded_idp_core::{access::TenancyMode, StoreError};
 
-use crate::{PgExecutor, PostgresStorageAdapter, ACCESS_SCHEMA_VERSION};
+use crate::{PgExecutor, PostgresStorageAdapter};
 
 const VERSION: &str = "security_foundation_v1";
 const BACKEND: &str = "postgres security foundation operation failed";
@@ -71,7 +71,7 @@ fn base_ready(
     let version: String = row.get(0);
     let observed_mode: String = row.get(1);
     let bootstrapped: Option<i64> = row.get(2);
-    if version != ACCESS_SCHEMA_VERSION || observed_mode != mode_name(mode) {
+    if !crate::access::supported_access_version(&version) || observed_mode != mode_name(mode) {
         return Err(StoreError::Conflict(
             "security_foundation.base_binding_mismatch",
         ));
@@ -102,10 +102,12 @@ fn target_fingerprint(
     authority: &str,
     bootstrap_epoch: i64,
 ) -> Result<String, StoreError> {
+    let state = format!("select module_version from {schema}.access_state where singleton");
+    let base_version: String = tx.query_one(&state, &[]).map_err(db_error)?.get(0);
     let ddl = DDL.replace("__SCHEMA__", schema);
     let canonical = format!(
         "security-foundation-plan-v1\nschema={schema}\nmode={}\nauthority={}\nbase={}\nbootstrap={}\nddl={}",
-        mode_name(mode), authority, ACCESS_SCHEMA_VERSION, bootstrap_epoch, ddl
+        mode_name(mode), authority, base_version, bootstrap_epoch, ddl
     );
     let row = tx.query_one(
         "select current_database(), (select oid::text from pg_database where datname=current_database()), (select oid::text from pg_namespace where nspname=$1)",

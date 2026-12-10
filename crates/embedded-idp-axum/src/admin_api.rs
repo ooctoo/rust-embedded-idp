@@ -567,10 +567,7 @@ fn session_status(status: &embedded_idp_core::SessionStatus) -> &'static str {
 }
 
 fn client_type(client_type: &OidcClientType) -> &'static str {
-    match client_type {
-        OidcClientType::PublicDesktop => "public_desktop",
-        OidcClientType::ConfidentialWeb => "confidential_web",
-    }
+    client_type.as_str()
 }
 
 fn parse_client_type(value: &str) -> Result<OidcClientType, Response> {

@@ -1,3 +1,4 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert, Button, Drawer, Form, Input, Select, Space, Table, Typography } from "antd";
 import { ManagementClient, ManagementError, type Member, type Membership, type ResourceScope, type Role, type RoleBinding, type RoleDetail } from "./client";
@@ -17,7 +18,7 @@ function RoleChoice({ client, tenant, business, choose, disabled }: { client: Ma
       <Table<Role> scroll={{ x: 520 }} rowKey="role_id" dataSource={result.page?.items} pagination={false} columns={[
         { title: "业务标识", dataIndex: "business_id" },
         { title: "角色", render: (_, role) => <>{role.name}<br /><Typography.Text code>{role.key}</Typography.Text><br />{role.role_id}</> },
-        { title: "状态", render: (_, role) => role.status === "active" ? "启用" : "停用" },
+        { title: "状态", render: (_, role) => <ManagementStatus state={role.status}>{role.status === "active" ? "启用" : "停用"}</ManagementStatus> },
         { title: "操作", render: (_, role) => <Button disabled={disabled || !["business", "business_admin"].includes(role.kind) || role.status !== "active"} onClick={() => choose(role)} aria-label={`选择角色 ${role.name}`}>选择</Button> },
       ]} />
     </ReadState>{result.controls}

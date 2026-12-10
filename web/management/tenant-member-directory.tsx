@@ -1,5 +1,6 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useId, useState, type ReactNode } from "react";
-import { Alert, Button, Card, Form, Input, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Form, Input, Table, Typography } from "antd";
 import { ManagementError, type ManagementClient, type Member } from "./client";
 import { useCursorPage } from "./pagination";
 import { ReadState } from "./workflow";
@@ -32,8 +33,8 @@ function DirectoryPage({ client, tenant, email, renderMemberActions }: TenantMem
       <div>{member.display_name || member.email}</div>
       {member.display_name && <Typography.Text type="secondary">{member.email}</Typography.Text>}
     </> },
-    { title: "账号状态", render: (_: unknown, member: Member) => accountStatus[member.status] },
-    { title: "成员状态", render: (_: unknown, member: Member) => <Tag>{memberStatus[member.membership.status]}</Tag> },
+    { title: "账号状态", render: (_: unknown, member: Member) => <ManagementStatus state={member.status}>{accountStatus[member.status]}</ManagementStatus> },
+    { title: "成员状态", render: (_: unknown, member: Member) => <ManagementStatus state={member.membership.status}>{memberStatus[member.membership.status]}</ManagementStatus> },
     ...(renderMemberActions ? [{ title: "操作", render: (_: unknown, member: Member) => renderMemberActions(member) }] : []),
   ];
   return <ReadState loading={result.loading} error={result.error} status={result.errorStatus}
@@ -44,7 +45,7 @@ function DirectoryPage({ client, tenant, email, renderMemberActions }: TenantMem
   </ReadState>;
 }
 
-function DirectoryScope(props: TenantMemberDirectoryProps) {
+export function MemberDirectorySearch(props: TenantMemberDirectoryProps) {
   const [search] = Form.useForm<{ email?: string }>();
   const [query, setQuery] = useState({ email: "", revision: 0 });
   const formName = "tenant-member-search-" + useId().replace(/[^a-z0-9_-]/gi, "");
@@ -67,7 +68,7 @@ export function TenantMemberDirectory(props: TenantMemberDirectoryProps) {
   return <Card className="embedded-idp-tenant-member-directory" title="租户成员">
     {!signedIn ? <Alert type="info" message="请先完成当前租户的管理登录。" />
       : !key ? <Alert type="warning" message="当前管理会话与目标租户不匹配。" />
-      : <DirectoryScope
+      : <MemberDirectorySearch
         key={key} {...props} />}
   </Card>;
 }

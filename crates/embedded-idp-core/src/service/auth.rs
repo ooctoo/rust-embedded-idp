@@ -418,6 +418,11 @@ pub(super) fn resolve_client(
     let client = store
         .find_client(client_id)?
         .ok_or(StoreError::NotFound("oidc_client.id"))?;
+    if client.client_type.requires_profile() {
+        return Err(StoreError::Conflict(
+            "oidc_client.profile_requires_tenant_host",
+        ));
+    }
     client
         .validate()
         .map_err(|error| StoreError::Backend(format!("invalid client config: {error:?}")))?;

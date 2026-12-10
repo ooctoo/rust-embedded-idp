@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { EmbeddedAuth, EmbeddedIdentityClient } from "../../../web/embedded";
+import { EmbeddedAuth, EmbeddedIdentityClient } from "../../../web/embedded/index";
 import "./styles.css";
 
 const identity = new EmbeddedIdentityClient("/", undefined, { mode: "cookie" });
@@ -45,17 +45,16 @@ function App() {
   }
 
   return <main>
-    <header><p>嵌入式 IdP · 无租户宿主示例</p><h1>报告工作台</h1><span>身份与权限来自 IdP；报告内容属于宿主。</span></header>
+    <header><h1>报告工作台</h1></header>
     <div className="columns">
       <EmbeddedAuth client={identity} language="zh-CN" />
       <section className="report-panel">
         <h2>读取业务报告</h2>
-        <p>在管理后台创建 <code>report::read</code>，加入角色并给当前用户分配报告范围，然后在这里验证。</p>
         <form onSubmit={event => void readReport(event)}>
           <label htmlFor="report-id">报告 ID</label>
           <div className="report-input"><input id="report-id" value={reportId} onChange={event => setReportId(event.target.value)} maxLength={128} /><button disabled={!session || busy}>{busy ? "读取中…" : "读取"}</button></div>
         </form>
-        {!session && <p className="hint">请先在左侧登录。</p>}
+        {!session && <p className="hint">登录后可以按 ID 读取已获授权的报告。</p>}
         {message && <p className="message" role="status">{message}</p>}
         {report && <article><small>{report.report_id}</small><h3>{report.title}</h3><p>{report.body}</p></article>}
       </section>

@@ -45,7 +45,7 @@ impl AdminUpsertClient {
             return Err(AccessError::InvalidInput("redirect_uris"));
         }
         if let Some(secret) = &self.client_secret {
-            if self.client_type == OidcClientType::PublicDesktop
+            if !self.client_type.is_confidential()
                 || secret.expose_secret().trim().is_empty()
                 || secret.expose_secret().len() > 4096
             {
@@ -64,7 +64,7 @@ impl AdminUpsertClient {
             redirect_uris: self.redirect_uris.clone(),
             client_type: self.client_type,
             pkce_required: self.pkce_required,
-            client_secret_hash: if self.client_type == OidcClientType::PublicDesktop {
+            client_secret_hash: if !self.client_type.is_confidential() {
                 None
             } else {
                 secret

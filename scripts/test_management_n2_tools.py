@@ -26,7 +26,9 @@ class ManagementFixtureToolTests(unittest.TestCase):
                 raise cleanup_error
             shutil.rmtree(directory)
         cleanup.side_effect = checked_cleanup
-        env = {"directory": directory, "container": "idp-ui-b-123abc", "children": children,
+        env = {"directory": directory, "container": "idp-ui-b-123abc",
+               "fixture_id": "idp-ui-b-123abc", "args": Mock(borrow_database=False),
+               "children": children,
                "json": json, "subprocess": Mock(TimeoutExpired=subprocess.TimeoutExpired),
                "cleanup": cleanup, "shutil": shutil, "sys": __import__("sys")}
         original = RuntimeError("preparation failed")
@@ -98,6 +100,25 @@ class ManagementFixtureToolTests(unittest.TestCase):
             self.assertTrue(state_file.exists())
             docker.check_output.return_value = ""
             with contextlib.redirect_stdout(io.StringIO()): env["cleanup"](state_file)
+            self.assertFalse(directory.exists())
+
+    def test_borrowed_database_cleanup_stops_at_fixture_hosts_and_keeps_database(self):
+        tree = ast.parse((ROOT / "scripts/prepare_management_navigation.py").read_text())
+        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cleanup")
+        with tempfile.TemporaryDirectory(prefix="idp-ui-b-", dir=tempfile.gettempdir()) as temp:
+            directory = Path(temp).resolve(); state_file = directory / "state.json"
+            state_file.write_text(json.dumps({"dir": str(directory), "fixture_id": "idp-ui-b-123abc",
+                                              "borrowed_database": True, "container": "parent-owned",
+                                              "hosts": {}}))
+            docker = Mock()
+            env = {"pathlib": __import__("pathlib"), "tempfile": tempfile, "json": json, "re": re,
+                   "subprocess": docker, "shutil": shutil, "time": __import__("time"),
+                   "BINARY": Path("/unused/embedded-idp-app"), "os": __import__("os"),
+                   "signal": __import__("signal")}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), "borrowed-cleanup", "exec"), env)
+            with contextlib.redirect_stdout(io.StringIO()):
+                env["cleanup"](state_file)
+            docker.assert_not_called()
             self.assertFalse(directory.exists())
 
 

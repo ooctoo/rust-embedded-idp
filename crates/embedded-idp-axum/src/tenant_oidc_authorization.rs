@@ -208,7 +208,15 @@ async fn token(
         Ok(proof) => proof,
         Err(_) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_request"),
     };
+    if headers.get_all(header::ORIGIN).iter().count() > 1 {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let browser_origin = match headers.get(header::ORIGIN).map(|h| h.to_str()).transpose() {
+        Ok(o) => o.map(str::to_owned),
+        Err(_) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
     let command = TenantCodeExchange {
+        browser_origin,
         grant_type: form.grant_type,
         client_id,
         code: SecretString::new(form.code),
@@ -222,8 +230,6 @@ async fn token(
             let session = result.login.session;
             let mut response = json!({
                 "access_token": tokens.access_token.into_exposed(),
-                "refresh_token": tokens.refresh_token.into_exposed(),
-                "refresh_token_version": tokens.refresh_token_version,
                 "token_type": "Bearer",
                 "expires_in": tokens.access_expires_at.duration_since(session.created_at).unwrap_or_default().as_secs(),
                 "scope": result.scope,
@@ -231,10 +237,26 @@ async fn token(
                 "subject_account_id": session.account_id,
                 "session_id": session.id,
             });
+            if let Some(token) = tokens.refresh_token {
+                response["refresh_token"] = json!(token.into_exposed());
+                response["refresh_token_version"] = json!(tokens.refresh_token_version);
+            }
             if let Some(token) = result.id_token {
                 response["id_token"] = json!(token.into_exposed());
             }
-            Json(response).into_response()
+            let mut response = Json(response).into_response();
+            response
+                .headers_mut()
+                .append(header::VARY, header::HeaderValue::from_static("Origin"));
+            if let Some(origin) = result
+                .browser_origin
+                .and_then(|s| header::HeaderValue::from_str(&s).ok())
+            {
+                response
+                    .headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            }
+            response
         }
         Err(error) => exchange_error(error),
     }

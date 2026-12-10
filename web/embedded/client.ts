@@ -45,6 +45,7 @@ export interface MyRolePage {
 export interface IdentitySnapshot {
   capabilities?: LoginCapabilities;
   session?: IdentitySession;
+  loginName?: string;
   selecting: boolean;
   accessExpiresAt?: number;
   sessionChanged?: boolean;
@@ -57,6 +58,7 @@ export class IdentityError extends Error {
 }
 
 interface Credentials {
+  loginName?: string;
   refreshAt: number;
   session: IdentitySession;
   tokens: {
@@ -107,7 +109,7 @@ export class EmbeddedIdentityClient {
   private readonly base: string;
   private readonly transport: IdentityTransport;
   private credentials?: Credentials;
-  private selection?: { ticket: string; expiresAt: number };
+  private selection?: { ticket: string; expiresAt: number; loginName?: string };
   private refreshing?: Promise<Credentials>;
   private revision = 0;
   private listeners = new Set<() => void>();
@@ -201,6 +203,7 @@ export class EmbeddedIdentityClient {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish() {
     this.snapshot = { capabilities: this.snapshot.capabilities, session: this.credentials?.session,
+      ...(this.credentials?.loginName ? { loginName: this.credentials.loginName } : {}),
       ...(this.sessionChanged ? { sessionChanged: true } : {}),
       selecting: !!this.selection, accessExpiresAt: this.credentials?.tokens.access_expires_at_unix_secs };
     this.listeners.forEach(listener => listener());
@@ -265,13 +268,13 @@ export class EmbeddedIdentityClient {
     this.publish();
   }
 
-  private accept(value: unknown, allowSelection: boolean, cookie = false) {
+  private accept(value: unknown, allowSelection: boolean, cookie = false, loginName?: string) {
     this.sessionChanged = false;
     const result = record(value);
     if (allowSelection && result.status === "tenant_selection_required" && this.canChoose()) {
       if (typeof result.selection_ticket !== "string" || !/^[A-Za-z0-9_-]+$/.test(result.selection_ticket) ||
           typeof result.expires_in !== "number" || !Number.isSafeInteger(result.expires_in) || result.expires_in <= 0) throw invalidResponse();
-      this.selection = { ticket: result.selection_ticket, expiresAt: Date.now() + result.expires_in * 1000 };
+      this.selection = { ticket: result.selection_ticket, expiresAt: Date.now() + result.expires_in * 1000, loginName: loginName ?? this.credentials?.loginName };
     } else {
       if (result.status !== "authenticated") throw invalidResponse();
       const session = sessionFrom(result.session);
@@ -290,8 +293,11 @@ export class EmbeddedIdentityClient {
       const refreshAt = sessionExpiresAt === accessExpiresAt
         ? accessExpiresAt
         : accessExpiresAt - Math.min(30, (accessExpiresAt - now) / 2);
-      this.credentials = { session, tokens: tokens as unknown as Credentials["tokens"],
-        refreshAt };
+      const sameAccount = this.credentials?.session.account_id === session.account_id;
+      this.credentials = {
+        session, tokens: tokens as unknown as Credentials["tokens"], refreshAt,
+        loginName: loginName ?? (sameAccount ? this.credentials?.loginName : undefined),
+      };
       this.selection = undefined;
     }
     this.publish();
@@ -314,14 +320,14 @@ export class EmbeddedIdentityClient {
           const result = await this.browserRequest("/login", { email, password });
           this.current(revision);
           this.browser?.mark("changed");
-          this.accept(result, true, true);
+          this.accept(result, true, true, email.trim());
         } catch (error) { this.browserFailure(error, revision, false); throw error; }
       });
       return;
     }
     const result = await this.request("/auth/login", "POST", JSON.stringify({ email, password }));
     this.current(revision);
-    this.accept(result, true, false);
+    this.accept(result, true, false, email.trim());
   }
 
   private browserFailure(error: unknown, revision: number, readsCookie = true) {
@@ -535,7 +541,7 @@ export class EmbeddedIdentityClient {
           const session = sessionFrom(record(result).session);
           if (session.tenant_id !== tenantId || original && session.account_id !== original.account_id) throw invalidResponse();
           this.browser?.mark("changed");
-          this.accept(result, false, true); this.revision++; this.refreshing = undefined;
+          this.accept(result, false, true, selection.loginName); this.revision++; this.refreshing = undefined;
         } catch (error) { this.browserFailure(error, revision, false); throw error; }
       });
       return;
@@ -545,7 +551,7 @@ export class EmbeddedIdentityClient {
     if (session.tenant_id !== tenantId || this.credentials && session.account_id !== this.credentials.session.account_id) {
       this.cancelSelection(); throw invalidResponse();
     }
-    this.accept(value, false);
+    this.accept(value, false, false, this.selection?.loginName);
     this.revision++;
     this.refreshing = undefined;
   }

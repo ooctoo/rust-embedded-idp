@@ -1,74 +1,140 @@
-.management-root { min-height: 100dvh; color: #17243b; background: #f5f7fa; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
-.management-root * { box-sizing: border-box; }
-.management-header { min-height: 56px; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #e2e7ef; background: #fff; }
-.management-brand { color: #245cca; font-size: 24px; font-weight: 750; letter-spacing: -.6px; }
-.management-brand span { color: #273750; margin-left: 14px; font-size: 16px; font-weight: 550; letter-spacing: 0; }
-.management-main { max-width: 480px; margin: auto; padding: 48px 24px; min-height: calc(100dvh - 145px); display: flex; align-items: center; }
-.management-panel { min-width: 0; }
-.management-panel:only-child { width: 100%; max-width: 760px; margin: auto; }
-.management-card { box-shadow: 0 8px 32px #1d365a08; }
-.management-card .ant-card-body { padding: 32px; }
-.management-card h1 { margin: 0 0 16px; font-size: 26px; }
-.management-card h2.ant-typography { font-size: 24px; margin: 0 0 12px; }
-.management-card form { margin-top: 28px; }
-.management-note { margin: 24px 0 0; font-size: 13px; }
-.management-error { margin-bottom: 20px; }
-.management-card .ant-descriptions-item-content { overflow-wrap: anywhere; }
-.management-tenants { list-style: none; padding: 0; margin: 24px 0; }
-.management-tenants li { display: flex; justify-content: space-between; gap: 20px; align-items: center; padding: 20px 0; border-bottom: 1px solid #e2e7ef; overflow-wrap: anywhere; }
-.management-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.management-back { margin-top: 24px; }
-.management-loading { display: flex; gap: 12px; align-items: center; padding: 32px 0; }
-.management-footer { text-align: center; color: #65758b; font-size: 12px; padding: 24px; }
-.management-overlay { overflow-wrap: anywhere; }
-.management-target { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; overflow-wrap: anywhere; }
-.management-filter { row-gap: 16px; margin-bottom: 24px; }
-.management-page .management-pagination { margin-top: 20px; }
-@media (max-width: 760px) {
-  .management-main { padding: 32px 20px; }
-  .management-header { padding: 18px 20px; }
-  .management-brand span { font-size: 14px; margin-left: 8px; }
-  .management-card .ant-card-body { padding: 24px; }
+/* Standalone management application. Drawer and select portals share these colors. */
+.management-root, .management-navigation-drawer {
+  --management-ink: #202c40;
+  --management-muted: #546276;
+  --management-primary: #405b83;
+  --management-border: #dbe1e9;
+  --management-canvas: #f4f6f9;
 }
-
-.management-root { --management-primary: #245cca; --management-border: #e2e7ef; }
-.management-shell { min-height: 100dvh; }
-.management-shell-header { min-height: 56px; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: white; border-bottom: 1px solid var(--management-border); }
-.management-shell-brand { display: flex; align-items: center; gap: 12px; font-size: 16px; white-space: nowrap; }
-.management-shell-body { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: calc(100dvh - 65px); }
-.management-sidebar { background: white; border-right: 1px solid var(--management-border); padding: 24px 0; }
-.management-workspace-name { padding: 0 24px 20px; overflow-wrap: anywhere; }
-.management-workspace-name div, .management-scope-note { color: #58677c; font-size: 12px; margin-top: 4px; }
-.management-sidebar .ant-menu { border-inline-end: none !important; }
-.management-content { padding: 24px; min-width: 0; }
-.management-content > h1 { font-size: 24px; margin: 0 0 24px; }
-.management-content > .ant-alert { margin-bottom: 16px; }
-.management-breadcrumb { color: #58677c; font-size: 12px; margin-bottom: 16px; }
-.management-content .management-target { background: white; border: 1px solid var(--management-border); border-radius: 8px; padding: 12px 16px; }
-.management-page { min-width: 0; }
-.management-page .ant-card-head-wrapper { flex-wrap: wrap; gap: 12px; }
-.management-page .ant-card-extra { margin-inline-start: 0; }
-.management-navigation-extra { padding: 24px; }
-.management-menu-toggle { display: none; }
-.management-skip { position: fixed; left: 16px; top: -100px; z-index: 2000; background: white; color: var(--management-primary); padding: 12px 16px; border: 2px solid var(--management-primary); }
+.management-root {
+  min-height: 100dvh;
+  background: var(--management-canvas);
+  color: var(--management-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+}
+.management-root * { box-sizing: border-box; }
+.management-header, .management-shell-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: 62px; padding: 10px 28px; background: #23344d; color: #fff;
+}
+.management-mode { color: #dfe7f2; font-size: 13px; }
+.management-shell-brand, .management-wordmark { display: inline-flex; align-items: center; gap: 12px; }
+.management-wordmark { white-space: nowrap; font-size: 17px; letter-spacing: .02em; font-weight: 600; }
+.management-wordmark b {
+  display: grid; place-items: center; width: 38px; height: 34px; border-radius: 5px;
+  font: 700 22px/1 system-ui, sans-serif; letter-spacing: -.08em; padding-right: 2px;
+  color: #243856; background: #e2eaf6;
+}
+.management-shell-header .ant-btn { color: #f3f6fb; border-color: transparent; background: transparent; box-shadow: none; }
+.management-shell-header .ant-btn:not(:disabled):hover,
+.management-shell-header .ant-btn:not(:disabled):focus-visible { color: #fff; background: #344b69; border-color: #7890ad; }
+.management-shell-header .ant-btn:disabled { color: #b6c3d4; }
+.management-shell-header .ant-btn:focus-visible { outline: 2px solid #d0e2ff; outline-offset: 1px; }
+.management-header-actions, .management-session-actions { display: flex; align-items: center; gap: 8px; }
+.management-member-summary { display: grid; gap: 8px; }
+.management-shell-body { display: grid; grid-template-columns: 232px minmax(0,1fr); min-height: calc(100dvh - 62px); }
+.management-sidebar { padding: 24px 12px; background: #fff; border-inline-end: 1px solid var(--management-border); }
+.management-workspace-name { position: relative; margin: 0 4px 17px; padding: 0 4px 18px; border-bottom: 1px solid var(--management-border); overflow-wrap: anywhere; }
+.management-workspace-name > strong { display: block; font-size: 12px; font-weight: 650; color: var(--management-muted); }
+.management-workspace-name > div:not(.ant-select,.ant-select-dropdown) { margin-top: 5px; }
+.management-tenant-switch { width: 100%; margin-top: 8px; }
+.management-sidebar .ant-menu, .management-navigation-drawer .ant-menu { border-inline-end: none !important; background: transparent; }
+.management-sidebar .ant-menu-item-group-title, .management-navigation-drawer .ant-menu-item-group-title { padding: 16px 16px 4px; color: #5a697e; font-size: 12px; }
+.management-sidebar .ant-menu-inline .ant-menu-item, .management-navigation-drawer .ant-menu-inline .ant-menu-item { padding-inline-start: 14px !important; }
+.management-sidebar .ant-menu-item-selected, .management-navigation-drawer .ant-menu-item-selected { font-weight: 650; }
+.management-context-name { color: var(--management-ink); font-weight: 600; }
+.management-delegation { display: flex; flex-direction: column; align-items: start; gap: 4px; }
+.management-delegation .ant-btn { padding-inline: 0; }
+.management-account-menu.ant-btn { max-width: min(32vw, 300px); }
+.management-account-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.management-navigation-extra { padding: 16px; }
+.management-navigation-drawer .ant-drawer-body { padding: 12px; }
+.management-content { min-width: 0; width: 100%; max-width: 1600px; margin-inline: auto; padding: 27px clamp(22px, 3vw, 56px) 48px; }
+.management-content > h1 { width: fit-content; max-width: 100%; margin: 0 0 22px; color: var(--management-ink); font-size: clamp(26px,2.2vw,35px); font-weight: 650; line-height: 1.3; letter-spacing: -.035em; }
+.management-content > .ant-alert, .management-error { margin-bottom: 16px; }
+.management-page, .management-panel { min-width: 0; }
+.management-page .ant-card, .management-tasks.ant-pro-card { border: 1px solid var(--management-border); box-shadow: none; border-radius: 8px; }
+.management-page .ant-card-head-wrapper { flex-wrap: wrap; gap: 10px; }
+.management-page .ant-card-extra { margin-inline-start: auto; }
+.management-page .ant-card-head { padding-inline: 22px; }
+.management-card .ant-descriptions-item-content, .management-identity-dialog .ant-descriptions-item-content, .management-overlay { overflow-wrap: anywhere; }
+.management-member-identity { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.management-member-identity strong { font-weight: 600; }
+.management-member-identity span, .management-member-identity code { font-size: 12px; color: var(--management-muted); }
+.management-member-identity code { font-family: ui-monospace, monospace; }
+.management-filter { row-gap: 12px; margin-bottom: 20px; }
+.ant-form-inline.management-filter { column-gap: 8px; }
+.ant-form-inline.management-filter > .ant-form-item { margin-inline-end: 4px; }
+.management-page .management-pagination { margin-top: 16px; }
+.management-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.management-page input[type=file] { max-width: 100%; }
+.management-loading { display: flex; gap: 12px; align-items: center; padding: 32px 0; }
+.management-skip { position: fixed; left: 12px; top: -100px; z-index: 2000; padding: 12px 16px; color: var(--management-primary); background: white; }
 .management-skip:focus { top: 8px; }
-.management-identity-dialog .ant-descriptions-item-content { overflow-wrap: anywhere; }
-@media (max-width: 1023px) {
-  .management-shell-body { grid-template-columns: 192px minmax(0, 1fr); }
-  .management-content { padding: 16px; }
+.management-menu-toggle { display: none; }
+
+/* A task directory with a shared baseline for each group, instead of nested panels. */
+.management-tasks.ant-pro-card { overflow: hidden; }
+.management-task-group { display: grid; grid-template-columns: minmax(110px, 17%) minmax(0,1fr); gap: 12px 24px; padding: 21px 24px; }
+.management-task-group + .management-task-group { border-top: 1px solid var(--management-border); }
+.management-task-group h2 { margin: 10px 0; color: #344963; font-size: 15px; font-weight: 650; }
+.management-task-group ul { list-style: none; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 16px; margin: 0; padding: 0; }
+.management-task-group button { display: flex; align-items: flex-start; gap: 12px; width: 100%; height: 100%; padding: 10px; border: 0; border-radius: 5px; background: transparent; color: var(--management-ink); font: inherit; text-align: start; cursor: pointer; }
+.management-task-group button:hover, .management-task-group button:focus-visible { background: #eef2f8; }
+.management-task-group button > .anticon { flex-shrink: 0; margin-top: 1px; padding: 8px; border-radius: 5px; color: #405b83; background: #ecf0f6; font-size: 18px; }
+.management-task-group strong, .management-task-group small { display: block; }
+.management-task-group strong { font-size: 15px; font-weight: 620; }
+.management-task-group small { margin-top: 3px; color: var(--management-muted); font-size: 13px; line-height: 1.5; }
+
+.management-main { display: flex; align-items: flex-start; justify-content: center; padding: clamp(26px,9vh,96px) 18px 48px; }
+.management-panel { width: min(100%,440px); }
+.management-panel .management-card { overflow: hidden; border: 1px solid var(--management-border); border-top: 3px solid var(--management-primary); border-radius: 8px; box-shadow: 0 4px 14px #23344d08; }
+.management-panel .ant-card-body { padding: clamp(22px,4vw,36px); }
+.management-panel h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -.03em; }
+.management-panel form { margin-top: 26px; }
+.management-login-help { margin-top: 14px; }
+.management-login-help .ant-btn { padding-inline: 0 10px; }
+.management-note { margin-top: 20px; font-size: 13px; }
+.management-tenants { list-style: none; padding: 0; margin: 12px 0; }
+.management-tenants li { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--management-border); padding: 14px 0; overflow-wrap: anywhere; }
+.management-back { margin-top: 20px; }
+
+@media (max-width: 1100px) {
+  .management-shell-body { grid-template-columns: 208px minmax(0,1fr); }
+  .management-task-group { grid-template-columns: 1fr; gap: 0; padding: 14px 18px; }
 }
 @media (max-width: 767px) {
   .management-shell-body { display: block; }
   .management-sidebar { display: none; }
-  .management-menu-toggle { display: inline-block; }
-  .management-shell-header { padding: 12px 16px; flex-wrap: wrap; }
-  .management-shell-header > .ant-space { justify-content: flex-end; }
-  .management-main { padding: 32px 16px; }
-  .management-content .management-target { flex-wrap: wrap; align-items: flex-start; }
+  .management-menu-toggle.ant-btn { display: inline-flex; }
+  .management-header, .management-shell-header { min-height: 54px; padding: 10px 16px; flex-wrap: wrap; gap: 4px 10px; }
+  .management-shell-header { display: grid; grid-template-columns: minmax(0,1fr) auto; padding-block: 6px 9px; }
+  .management-header-actions { display: contents; }
+  .management-session-actions { grid-area: 1 / 2; gap: 2px; }
+  .management-session-actions .ant-btn { min-width: 40px; }
+  .management-action-label { display: none; }
+  .management-shell-brand { display: contents; }
+  .management-shell-brand .management-wordmark { grid-area: 1 / 1; }
+  .management-shell-brand .management-menu-toggle { grid-column: 1 / -1; grid-row: 2; justify-self: start; max-width: 100%; }
+  .management-mobile-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .management-account-menu.ant-btn { min-width: 0; max-width: min(42vw, 240px); }
+  .management-session-actions { min-width: 0; }
+
+  .management-shell-brand .management-menu-toggle { gap: 3px; padding-inline: 2px; }
+  .management-shell-header .ant-btn { padding-inline: 6px; }
+  .management-content { padding: 18px 14px 32px; }
+  .management-content > h1 { font-size: 26px; }
   .management-content .ant-table-wrapper { min-width: 0; }
-  .management-page .ant-card-extra { max-width: 100%; }
-  .management-page .ant-card-extra > .ant-space { max-width: 100%; flex-wrap: wrap; }
-  .management-shell button { min-height: 40px; }
+  .management-page .ant-card-extra, .management-page .ant-card-extra > .ant-space { max-width: 100%; flex-wrap: wrap; }
+  .management-shell .ant-btn { min-height: 40px; }
+  .management-task-group { padding: 12px 14px; }
+  .management-task-group ul { grid-template-columns: 1fr; gap: 0; }
+  .management-task-group li + li { border-top: 1px solid #e8edf4; }
+  .management-login-card input { font-size: 16px; }
+}
+
+@media (max-width: 440px) {
+  .management-shell-brand .management-wordmark span { display: none; }
 }
 
 /* UI-C: client list/detail stays local to the management surface. */
@@ -96,9 +162,6 @@
   .management-client-confirm .ant-modal-footer { display: flex; flex-direction: column; gap: 8px; }
   .management-client-confirm .ant-modal-footer > .ant-btn { margin-inline-start: 0; width: 100%; min-height: 40px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .management-client-editor *, .management-client-confirm * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
-}
 .management-client-page .ant-typography-secondary,
 .management-client-page .ant-empty-description,
 .management-client-page .ant-result-subtitle,
@@ -106,7 +169,7 @@
 .management-client-editor .ant-form-item-extra,
 .management-client-editor .ant-descriptions-item-label,
 .management-client-editor .ant-result-subtitle,
-.management-client-confirm .ant-descriptions-item-label { color: #58677c; }
+.management-client-confirm .ant-descriptions-item-label { color: #546276; }
 
 /* UI-D uses the existing management shell; wide data stays inside its table. */
 .management-workflow-page .ant-card-body { padding: 24px; }
@@ -114,7 +177,7 @@
 .management-workflow-editor .ant-typography { overflow-wrap: anywhere; }
 .management-workflow-page .ant-typography-secondary,
 .management-workflow-editor .ant-typography-secondary,
-.management-workflow-editor .ant-form-item-extra { color: #58677c; }
+.management-workflow-editor .ant-form-item-extra { color: #546276; }
 .management-workflow-page .ant-alert,
 .management-workflow-editor .ant-alert,
 .embedded-idp-workflow-confirm .ant-alert { margin-bottom: 16px; }
@@ -133,25 +196,34 @@
   .embedded-idp-workflow-confirm .ant-modal-footer { display: flex; flex-direction: column; gap: 8px; }
   .embedded-idp-workflow-confirm .ant-modal-footer > .ant-btn { margin-inline-start: 0; min-height: 40px; width: 100%; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .management-workflow-editor *, .embedded-idp-workflow-confirm * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
-}
 
-/* UI-F: keyboard and motion treatment stays inside the standalone console. */
-.management-root :focus-visible,
-.management-overlay :focus-visible,
-.management-workflow-editor :focus-visible,
-.management-navigation-drawer :focus-visible,
-.management-identity-dialog :focus-visible {
-  outline: 2px solid #245cca !important;
-  outline-offset: 2px;
+/* Ant controls draw focus on their visible wrapper. Only style standalone targets here. */
+.management-task-group button:focus-visible,
+.management-skip:focus-visible,
+.management-content > h1:focus-visible {
+  outline: 2px solid #405b83;
+  outline-offset: 1px;
 }
-.management-content > h1:focus { outline: 2px solid #245cca; outline-offset: 4px; }
+.management-page input[type="file"]:focus-visible {
+  outline: 2px solid #405b83;
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  .ant-input-outlined:focus-within,
+  .ant-select-focused.ant-select-outlined .ant-select-selector {
+    /* Forced colors suppress Ant's shadow; keep the ring on the painted control. */
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .management-root *, .management-overlay *, .management-workflow-editor *,
   .management-navigation-drawer *, .management-identity-dialog * {
-    animation-duration: .01ms !important;
-    transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
 }
+
+.management-credential-binding { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
+.management-credential-binding .ant-form-item { flex: 1 1 180px; }
+.management-credential-key { margin-block: 10px; }
+.management-credential-key code { overflow-wrap: anywhere; }

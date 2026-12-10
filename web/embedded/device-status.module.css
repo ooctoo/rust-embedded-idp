@@ -1,0 +1,5 @@
+.label { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; color: inherit; overflow-wrap: anywhere; }
+.label::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; color: #63746e; }
+.label[data-state=active]::before { color: #167052; background: currentColor; }
+.label:is([data-state=pending], [data-state=waiting], [data-state=prepared], [data-state=suspended], [data-state$="-unknown"])::before { color: #926314; background: currentColor; }
+.label[data-state=revoked]::before { color: #a4372e; background: currentColor; }

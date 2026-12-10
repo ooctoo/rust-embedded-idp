@@ -2,7 +2,9 @@
 
 可嵌入 Rust 宿主的身份与访问控制模块，提供账号、租户、角色、资源权限、设备证明和 OAuth/OIDC。仓库另有 React 管理后台、宿主可嵌入的 React 登录组件，以及用于开发的独立参考服务。参考服务不是生产宿主。
 
-当前版本为 **3.1.0**：延续 3.0.0 的登录与扫码能力，保留 RS256、Ed25519 和 `tenant_v6` 默认策略，并新增[显式启用 ML-DSA-44](docs/post-quantum-signatures.md)的能力。4.0 才计划切换默认算法；本版无需迁移已有 `tenant_v6`。从 2.0.0 升级仍按[统一升级手册](docs/device-scan-login-upgrade.md)执行 v3→v4→v5→v6。
+当前开发分支面向 **4.0.0**。本轮存量演练从 `tenant_v7` 直接升级到 `tenant_v8`，保留设备 PQC 数据。空库可使用 `v4-schema init` 单独初始化。升级前预检、备份与回退的要求见[平台账号与租户治理实施方案](docs/platform-account-tenant-governance-plan.md)。3.1 的签名及设备算法配置见[密码算法说明](docs/post-quantum-signatures.md)。
+
+要在本机体验个人注册、租户治理及报告产品登录，请使用已有 PostgreSQL 容器，按[本地 V4 体验指南](docs/v4-local-experience.md)启动。
 
 ## 设计目标与边界
 
@@ -94,6 +96,8 @@ unset ADMIN_PASSWORD
 管理页面分别在 [无租户模式](http://127.0.0.1:9100/) 和 [有租户模式](http://127.0.0.1:9200/)；就绪检查在各自的 `/readyz`。Enabled 管理登录默认固定平台 `0`，先创建租户及其管理员；租户管理员登录策略见[参考服务指南](docs/standalone-app-v1.md)。管理 API 在 `/api/admin/*`，业务模块路由保留 `/auth`、`/devices`、`/oidc` 根路径。`start` 先检查已准备的 schema、签名密钥与有效管理员，不运行迁移或修复身份数据；缺失的参考客户端会被创建，已有客户端配置不会被覆盖。
 
 ## 权限接入示例
+
+独立产品后端可以通过服务凭证和原用户 access token 调用 `POST /integration/v1/decisions`，按具体报告实例或一批候选 ID 获取当前授权结果。产品保留业务数据和读取接口，IDP 负责校验服务范围、用户会话与有效授权。见[参考宿主启用步骤](docs/standalone-app-v1.md#product-backend-decisions)、[接口合同](docs/api/integration-decisions-openapi.json)和[独立报告示例](examples/http-report-product/README.md)。
 
 假设宿主有 10 个业务动作，管理员先选择目标租户，在权限目录列表中按需筛选业务标识，并在创建表单填写业务标识，创建对应的 10 个 `resource_type::action` 定义；再在角色与权限中按业务筛选、关联角色，并按资源类型或具体 ID 将角色分配给用户。也可创建该业务唯一的 `business_admin`，直接分配用户后覆盖该业务全部有效权限。宿主仍须以明确的 `business_id` 在对应业务操作中调用 `AuthorizationService::check` 或 `check_many`；IdP 不解释这些标识的业务含义。权限目录以数据库为准，新增业务权限无需在进程内 `PermissionCatalog` 声明；该目录仍用于受保护的内置管理权限。
 

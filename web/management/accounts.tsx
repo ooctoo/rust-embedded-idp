@@ -1,7 +1,9 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert, Button, Card, Drawer, Form, Input, Modal, Space, Table, Typography } from "antd";
 import { ManagementClient, ManagementError, type Account, type Member } from "./client";
 import { useCursorPage } from "./pagination";
+import { AccountFreeze } from "./account-freeze";
 import { discardChanges, ReadState, SafeConfirm, useWriteFeedback, WriteFeedback } from "./workflow";
 
 const failure = (reason: unknown) => reason instanceof ManagementError ? reason.message : "操作失败，请重新加载后核对。";
@@ -75,6 +77,7 @@ export function AccountSecurityDrawer({ client, subject, close }: {
     <ReadState loading={loading} error={readError} saved={!!write.success} retry={reload}>
       {snapshot && <>
         <AccountIdentity account={snapshot} />
+        {client.governanceEnabled && <AccountFreeze client={client} subject={subject} />}
         <Typography.Paragraph>账号状态：{accountStatus[snapshot.status]}</Typography.Paragraph>
         {snapshot.status === "closed" && <Alert type="info" message="已关闭账号只读，不能恢复状态或重置密码。" />}
         <Space wrap>{statusOptions.map(next => <Button key={next} danger={next === "disabled"} disabled={write.busy || write.blocked} onClick={() => setStatus(next)}>{next === "active" ? "启用账号" : "停用账号"}</Button>)}</Space>
@@ -112,8 +115,8 @@ function PlatformAccountTable({ client, email }: { client: ManagementClient; ema
     <ReadState loading={result.loading} error={result.error} status={result.errorStatus} empty={!result.page?.items.length} emptyText={email ? "没有符合邮箱条件的账号" : "暂无账号"} retry={result.reload}>
       <Table<Account> rowKey="account_id" dataSource={result.page?.items ?? []} pagination={false} scroll={{ x: 560 }} columns={[
         { title: "账号", render: (_, account) => <>{account.display_name || account.email}<br />{account.email}<br /><Typography.Text type="secondary">{account.account_id}</Typography.Text></> },
-        { title: "状态", dataIndex: "status", render: (value: Account["status"]) => accountStatus[value] },
-        { title: "操作", render: (_, account) => <Button onClick={event => { trigger.current = event.currentTarget; setSubject(account.account_id); }} aria-label={`管理账号安全 ${account.email}`}>账号安全</Button> },
+        { title: "状态", dataIndex: "status", render: (value: Account["status"]) => <ManagementStatus state={value}>{accountStatus[value]}</ManagementStatus> },
+        { title: "操作", render: (_, account) => <Button type="link" size="small" onClick={event => { trigger.current = event.currentTarget; setSubject(account.account_id); }} aria-label={`管理账号安全 ${account.email}`}>账号安全</Button> },
       ]} />{result.controls}
     </ReadState>
     {subject && <AccountSecurityDrawer key={subject} client={client} subject={subject} close={() => { setSubject(undefined); result.reload(); requestAnimationFrame(() => trigger.current?.focus()); }} />}
@@ -124,7 +127,7 @@ export function AccountSecurityAccounts({ client }: { client: ManagementClient }
   const [query, setQuery] = useState<{ email: string; revision: number }>();
   const [search] = Form.useForm(); const formId = useId();
   const sharedScope = client.getSnapshot().capabilities?.tenancy_enabled ? "平台与所有租户" : "本系统";
-  return <Card title="账号安全" className="management-card management-workflow-page">
+  return <Card className="management-card management-workflow-page">
     <Typography.Paragraph type="secondary">同一用户在{sharedScope}共享账号状态和密码；实际处置权限由服务端检查。</Typography.Paragraph>
     <Form name={`account-security-search-${formId}`} form={search} layout="inline" className="management-filter" onFinish={(values: { email?: string }) => setQuery(old => ({ email: values.email?.trim() ?? "", revision: (old?.revision ?? 0) + 1 }))}>
       <Form.Item name="email" label="邮箱"><Input allowClear maxLength={320} /></Form.Item><Button htmlType="submit">查询</Button><Button onClick={() => { search.resetFields(); setQuery(old => ({ email: "", revision: (old?.revision ?? 0) + 1 })); }}>重置筛选</Button>

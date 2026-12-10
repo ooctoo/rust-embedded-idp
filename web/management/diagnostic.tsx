@@ -1,5 +1,6 @@
+import { ManagementStatus } from "./management-status";
 import { useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Card, Form, Input, Tag, Typography } from "antd";
+import { Alert, Button, Card, Form, Input, Typography } from "antd";
 import { ManagementClient, type DiagnosticInput, type DiagnosticResult } from "./client";
 import { discardChanges, SafeConfirm, useWriteFeedback } from "./workflow";
 
@@ -44,19 +45,14 @@ export function AccessDiagnostic({ client, tenant }: { client: ManagementClient;
     const response = await write.run(() => client.diagnosePermission(tenant, draft.business_id, draft), `已确认诊断 ${tenant} / ${draft.business_id} / ${draft.subject_id}。`);
     if (mounted.current) { if (response.ok) setResult(response.value); setDraft(undefined); }
   };
-  return <Card title="权限诊断" className="management-card management-workflow-page">
-    <Typography.Paragraph type="secondary">
-      查询指定用户在{tenancyEnabled ? "目标租户" : "当前系统"}中指定业务与资源范围内当前是否允许执行动作。每次查询都会写入审计记录，请确认后再提交。
-    </Typography.Paragraph>
-    <Alert type="info" showIcon message={`当前目标：${targetLabel}`} description={
-      tenancyEnabled ? "诊断只针对当前目标租户生效，不会切换登录租户或修改授权。" : "诊断只针对当前系统生效，不会修改授权。"
-    } />
+  return <Card className="management-card management-workflow-page">
+    <Typography.Paragraph type="secondary">查询用户对指定资源的操作权限。每次查询都会生成审计记录。</Typography.Paragraph>
     {write.success && <Alert type="success" role="status" message={write.success} />}
     {write.error && <Alert type="error" role="alert" message={write.error} description={write.outcome === "local" ? "本地校验未通过，未发送查询。" : "本次结果未确认或被拒绝，不会自动重试。"} />}
     {write.blocked && <Alert type="warning" message="本次诊断结果未确认或被拒绝" description="再次查询是新的操作，可能新增一条审计记录；不能据回读证明原请求结果。" action={<Button onClick={() => { if (discardChanges(true, "放弃本次结果核对并允许手动新查询？新查询可能新增审计记录。")) write.recovered(); }}>放弃并允许新查询</Button>} />}
     {result && <Card size="small" className="management-note" title="查询结果">
       <Typography.Paragraph>
-        <Tag color={result.decision === "allow" ? "success" : "error"}>{result.decision === "allow" ? "允许" : "拒绝"}</Tag>
+        <ManagementStatus state={result.decision}>{result.decision === "allow" ? "允许" : "拒绝"}</ManagementStatus>
         <br />业务标识：{result.business_id}
         <br />用户：{result.subject_id}
         <br />权限：{result.resource_type}::{result.action}

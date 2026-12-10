@@ -27,8 +27,8 @@ committed.
 pnpm --dir web test
 pnpm --dir web build
 cargo fmt --all -- --check
-cargo check --workspace
-cargo test --workspace
+cargo check --workspace --all-targets --locked
+cargo test --workspace --locked
 ```
 
 The build also produces the independent account-based management entry at
@@ -94,7 +94,7 @@ scripts/run_ci_integration.sh --output-dir /tmp/idp-integration-new-run
 ```
 
 The integration entry builds Web and invokes the existing live Postgres tests
-with generated private configuration. It requires all ten live targets to execute
+with generated private configuration. It requires all eleven live targets to execute
 with nonzero passes, no ignored cases and confirmed resource cleanup.
 
 For the six critical browser groups, install the existing locked test tools with
@@ -106,13 +106,15 @@ pnpm --dir scripts/n2-ci exec playwright install --with-deps --no-shell chromium
 pnpm --dir web build
 cargo build -p embedded-idp-app --bin embedded-idp-app --locked
 cargo build -p embedded-idp-storage-postgres --example bootstrap_local_postgres --locked
-python3 -B scripts/run_ci_e2e.py --image postgres:18.6-bookworm \
+python3 -B scripts/run_ci_e2e.py --pg-container pg \
   --playwright scripts/n2-ci/node_modules/playwright/index.mjs \
   --output /tmp/idp-e2e-new-run
 ```
 
-Use a new output directory for each attempt. These entries create and clean only
-their own containers, host processes and private fixture data. If cleanup fails,
+Use a new output directory for each attempt. The browser and report E2E runners
+share a running PostgreSQL 18 container (locally, `pg`). Each run owns a random
+database and a restricted login role and cleans them on exit. The report suite
+also uses a temporary database for its backup-restore rehearsal. If cleanup fails,
 the command fails and retains private recovery data; do not upload that data.
 CI artifacts contain only the result JSON whitelist, retained for 30 days subject
 to repository policy. Raw traces, database dumps and fixture credentials are not

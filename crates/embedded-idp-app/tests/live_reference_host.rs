@@ -5136,6 +5136,7 @@ fn a02b_b2_device_proofs(post_quantum: bool) {
     };
     let oidc_challenge = issue_oidc_challenge();
     let command = TenantCodeExchange {
+        browser_origin: None,
         grant_type: "authorization_code".into(),
         client_id: "proof-one".into(),
         code: SecretString::new(code),

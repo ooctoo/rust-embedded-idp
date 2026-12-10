@@ -2,6 +2,7 @@
 mod activation;
 mod admission;
 mod capacity;
+mod fixed_signup;
 mod maintenance;
 mod processing;
 mod runtime;

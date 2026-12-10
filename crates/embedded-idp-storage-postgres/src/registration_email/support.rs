@@ -3,7 +3,7 @@ use embedded_idp_core::{AccountStatus, StoreError};
 use tokio_postgres::Row;
 pub(super) fn registration_account_snapshot(
     status: &str,
-    registration_tenant: String,
+    registration_tenant: Option<String>,
     invalidated_at: i64,
 ) -> RegistrationEmailAccountSnapshot {
     let status = match status {

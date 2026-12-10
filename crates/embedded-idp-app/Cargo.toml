@@ -14,11 +14,11 @@ development-private-network-http = ["embedded-idp-axum/development-private-netwo
 [dependencies]
 axum = { version = "0.7", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 base64ct = { version = "1", features = ["alloc"] }
-embedded-idp-axum = { version = "3.1.0", path = "../embedded-idp-axum" }
-embedded-idp-core = { version = "3.1.0", path = "../embedded-idp-core" }
-embedded-idp-security = { version = "3.1.0", path = "../embedded-idp-security" }
-embedded-idp-email = { version = "3.1.0", path = "../embedded-idp-email" }
-embedded-idp-storage-postgres = { version = "3.1.0", path = "../embedded-idp-storage-postgres" }
+embedded-idp-axum = { version = "4.0.0", path = "../embedded-idp-axum" }
+embedded-idp-core = { version = "4.0.0", path = "../embedded-idp-core" }
+embedded-idp-security = { version = "4.0.0", path = "../embedded-idp-security" }
+embedded-idp-email = { version = "4.0.0", path = "../embedded-idp-email" }
+embedded-idp-storage-postgres = { version = "4.0.0", path = "../embedded-idp-storage-postgres" }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots"] }
 postgres = "0.19"
 serde = { version = "1", features = ["derive"] }
@@ -26,8 +26,13 @@ serde_json = "1"
 serde_path_to_error = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "sync", "process", "io-util"] }
 
+hyper-util = { version = "0.1.20", features = ["tokio", "http1", "server", "service"] }
+rustls = { version = "0.23.39", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+webpki = { package = "rustls-webpki", version = "0.103.13", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
+
 [dev-dependencies]
 ring = "0.17"
 tower = { version = "0.5", features = ["util"] }
 ml-dsa = "=0.1.2"
-sha2 = "0.10"

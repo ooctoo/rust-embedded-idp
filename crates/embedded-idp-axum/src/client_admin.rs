@@ -32,10 +32,14 @@ pub fn client_admin_router(service: Arc<dyn ClientAdminService>) -> Router {
 enum Kind {
     PublicDesktop,
     ConfidentialWeb,
+    ProfilePublic,
+    ProfileConfidential,
 }
 impl Kind {
     fn core(self) -> OidcClientType {
         match self {
+            Self::ProfilePublic => OidcClientType::ProfilePublic,
+            Self::ProfileConfidential => OidcClientType::ProfileConfidential,
             Self::PublicDesktop => OidcClientType::PublicDesktop,
             Self::ConfidentialWeb => OidcClientType::ConfidentialWeb,
         }
@@ -90,7 +94,7 @@ struct Upsert {
     client_secret: Option<String>,
 }
 fn metadata(c: AdminClientRecord) -> Value {
-    json!({"client_id":c.client_id,"client_name":c.client_name,"redirect_uris":c.redirect_uris,"client_type":match c.client_type {OidcClientType::PublicDesktop=>"public_desktop",OidcClientType::ConfidentialWeb=>"confidential_web"},"pkce_required":c.pkce_required,"client_secret_configured":c.client_secret_configured})
+    json!({"client_id":c.client_id,"client_name":c.client_name,"redirect_uris":c.redirect_uris,"client_type":c.client_type.as_str(),"pkce_required":c.pkce_required,"client_secret_configured":c.client_secret_configured})
 }
 async fn list(
     State(service): State<Arc<dyn ClientAdminService>>,

@@ -172,7 +172,7 @@ impl SecurityOutboxTransaction for PostgresSecurityOutboxTransaction<'_> {
         }
         let s = self.schema;
         let now = epoch(now)?;
-        let predicate="id=$1 and (($2::uuid is null and state='pending') or ($2::uuid is not null and state='sending' and lease_token=$2))";
+        let predicate = "id=$1 and (($2::uuid is null and state='pending') or ($2::uuid is not null and state='sending' and lease_token=$2))";
         let (changed, outcome) = match change {
             SecurityMailTransition::Sending {
                 lease_token,
@@ -248,15 +248,29 @@ impl SecurityOutboxTransaction for PostgresSecurityOutboxTransaction<'_> {
         remaining -= rows.len() as i64;
         // Each statement consumes only its selected root rows; FK cascades are bounded
         // by the unique outbox/start-receipt per flow.
-        let statements=[
-   format!("with selected as (select id from {s}.security_email_outbox where state='pending' and expires_at_epoch<=$1 order by expires_at_epoch,id limit $2) update {s}.security_email_outbox set state='expired',last_outcome='not_started',envelope_key_id=null,ciphertext=null,lease_token=null,lease_until_epoch=null where id in(select id from selected)"),
-   format!("with selected as (select operation_id from {s}.password_recovery_start_receipts where expires_at_epoch<=$1 order by expires_at_epoch,operation_id limit $2) delete from {s}.password_recovery_start_receipts where operation_id in(select operation_id from selected)"),
-   format!("with selected as (select id from {s}.password_recovery_flows where state='pending' and expires_at_epoch<=$1 order by expires_at_epoch,id limit $2) update {s}.password_recovery_flows set state='expired' where id in(select id from selected)"),
-   format!("with selected as (select id from {s}.password_recovery_flows where retained_until_epoch<=$1 order by retained_until_epoch,id limit $2) delete from {s}.password_recovery_flows where id in(select id from selected)"),
-   format!("with selected as (select purpose,operation_id from {s}.security_receipts where expires_at_epoch<=$1 order by expires_at_epoch,purpose,operation_id limit $2) delete from {s}.security_receipts where (purpose,operation_id) in(select purpose,operation_id from selected)"),
-   format!("with selected as (select subject_digest from {s}.password_recovery_budgets b where expires_at_epoch<=$1 and not exists(select 1 from {s}.password_recovery_flows f where f.subject_digest=b.subject_digest) order by expires_at_epoch,subject_digest limit $2) delete from {s}.password_recovery_budgets where subject_digest in(select subject_digest from selected)"),
-   format!("with selected as (select id from {s}.security_events where $1::bigint>=2592000 and occurred_at_epoch<=$1-2592000 order by occurred_at_epoch,id limit $2) delete from {s}.security_events where id in(select id from selected)"),
-  ];
+        let statements = [
+            format!(
+                "with selected as (select id from {s}.security_email_outbox where state='pending' and expires_at_epoch<=$1 order by expires_at_epoch,id limit $2) update {s}.security_email_outbox set state='expired',last_outcome='not_started',envelope_key_id=null,ciphertext=null,lease_token=null,lease_until_epoch=null where id in(select id from selected)"
+            ),
+            format!(
+                "with selected as (select operation_id from {s}.password_recovery_start_receipts where expires_at_epoch<=$1 order by expires_at_epoch,operation_id limit $2) delete from {s}.password_recovery_start_receipts where operation_id in(select operation_id from selected)"
+            ),
+            format!(
+                "with selected as (select id from {s}.password_recovery_flows where state='pending' and expires_at_epoch<=$1 order by expires_at_epoch,id limit $2) update {s}.password_recovery_flows set state='expired' where id in(select id from selected)"
+            ),
+            format!(
+                "with selected as (select id from {s}.password_recovery_flows where retained_until_epoch<=$1 order by retained_until_epoch,id limit $2) delete from {s}.password_recovery_flows where id in(select id from selected)"
+            ),
+            format!(
+                "with selected as (select purpose,operation_id from {s}.security_receipts where expires_at_epoch<=$1 order by expires_at_epoch,purpose,operation_id limit $2) delete from {s}.security_receipts where (purpose,operation_id) in(select purpose,operation_id from selected)"
+            ),
+            format!(
+                "with selected as (select subject_digest from {s}.password_recovery_budgets b where expires_at_epoch<=$1 and not exists(select 1 from {s}.password_recovery_flows f where f.subject_digest=b.subject_digest) order by expires_at_epoch,subject_digest limit $2) delete from {s}.password_recovery_budgets where subject_digest in(select subject_digest from selected)"
+            ),
+            format!(
+                "with selected as (select id from {s}.security_events where $1::bigint>=2592000 and occurred_at_epoch<=$1-2592000 order by occurred_at_epoch,id limit $2) delete from {s}.security_events where id in(select id from selected)"
+            ),
+        ];
         for sql in statements {
             if remaining == 0 {
                 break;

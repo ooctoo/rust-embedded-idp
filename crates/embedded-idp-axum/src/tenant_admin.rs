@@ -152,6 +152,11 @@ pub(super) fn error(error: AccessError) -> Response {
             "not_found",
             "resource or tenant was not found",
         ),
+        AccessError::Conflict("reauthentication_required") => (
+            StatusCode::UNAUTHORIZED,
+            "reauthentication_required",
+            "sign in again to confirm this action",
+        ),
         AccessError::Conflict(_) => (
             StatusCode::CONFLICT,
             "conflict",

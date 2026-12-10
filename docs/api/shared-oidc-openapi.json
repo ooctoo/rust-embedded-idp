@@ -3,7 +3,7 @@
   "info": {
     "title": "Shared v2 business OIDC contract",
     "description": "Host-shared OIDC surface, conditionally mounted when at least one v2 business entry enables OIDC. Does not include /auth/logout.",
-    "version": "3.1.0"
+    "version": "4.0.0"
   },
   "servers": [
     {
@@ -32,7 +32,7 @@
     },
     "/oidc/authorize": {
       "get": {
-        "description": "Requires one Bearer access token. New v2 business composition requires a non-empty code_challenge and code_challenge_method=S256; `plain` is rejected. Successful authorization redirects with 307. This shared endpoint may issue a device-bound code when the selected client is configured with a device profile; its device proof is checked at token exchange.",
+        "description": "Requires one Bearer access token. New v2 business composition requires a non-empty code_challenge and code_challenge_method=S256; `plain` is rejected. A delegated channel profile additionally requires state and requires nonce for openid. Successful authorization redirects with 307. This shared endpoint may issue a device-bound code when the selected client is configured with a device profile; its device proof is checked at token exchange.",
         "operationId": "sharedOidcAuthorize",
         "parameters": [
           {
@@ -479,9 +479,18 @@
     },
     "/oidc/token": {
       "post": {
-        "description": "Authorization-code exchange only. Supports Basic or form client authentication. The five x-device-* proof headers are optional for clients without a device profile and are accepted only for a host-configured device-enabled client. All five must be present together. Device-bound authorization codes require matching proof; ordinary authorization codes reject supplied proof. Proof binds the original encoded form bytes, POST method, externally visible /oidc/token path, configured audience and tenant.",
+        "description": "Authorization-code exchange only. Supports Basic or form client authentication. Public SPA profiles require a registered HTTPS Origin and S256 without client credentials. A successful SPA exchange reflects the exact Origin, issues no refresh token and sets Vary: Origin. The five x-device-* proof headers are optional for clients without a device profile and are accepted only for a host-configured device-enabled client. All five must be present together. Device-bound authorization codes require matching proof; ordinary authorization codes reject supplied proof. Proof binds the original encoded form bytes, POST method, externally visible /oidc/token path, configured audience and tenant.",
         "operationId": "sharedOidcToken",
         "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "description": "Required for a public SPA exchange.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "x-device-id",
             "in": "header",
@@ -789,9 +798,11 @@
               "enum": [
                 "openid",
                 "profile",
-                "email"
+                "email",
+                "integration.entitlements"
               ]
-            }
+            },
+            "description": "integration.entitlements is published only when the host enforces per-user integration grants."
           },
           "subject_types_supported": {
             "type": "array",
@@ -1012,10 +1023,9 @@
       },
       "TokenResponse": {
         "type": "object",
+        "description": "Public SPA profiles issue access-only sessions. Refresh fields are returned together only for refresh-enabled clients.",
         "required": [
           "access_token",
-          "refresh_token",
-          "refresh_token_version",
           "token_type",
           "scope",
           "tenant_id",

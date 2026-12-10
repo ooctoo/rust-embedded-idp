@@ -78,7 +78,7 @@
 
 | 路由族及路径 | 方法 | 认证 / 主要语义 | 来源 |
 | --- | --- | --- | --- |
-| `/admin/auth/capabilities`, `/admin/auth/session` | GET | capabilities公开；session需已有管理认证凭证 | [`management_auth.rs`](../../crates/embedded-idp-axum/src/management_auth.rs) |
+| `/admin/auth/capabilities`, `/admin/auth/session` | GET | capabilities公开；session需已有管理认证凭证。支持账号资料的宿主返回当前账号的 `account_name`（显示名，缺省时为邮箱）；Core 非0管理会话附带 `tenant_workspace`，包含当前租户的 `tenant_name`，以及当前入口是否允许切换且存在另一可管理租户的 `can_switch_tenant` | [`management_auth.rs`](../../crates/embedded-idp-axum/src/management_auth.rs) |
 | `/admin/auth/login`, `/admin/auth/refresh`, `/admin/auth/logout` | POST | 登录匿名；refresh/logout使用管理凭证/refresh凭证 | 同上 |
 | `/admin/auth/tenant-selection/tenants` GET；`/admin/auth/tenant-selection/complete`, `/admin/auth/me/tenant-selection` POST | 如左列 | 仅Enabled + ChooseAfterAuthentication | 同上 |
 | `/admin/accounts`, `/admin/accounts/:account_id` | GET；collection另有POST创建 | 旧单域：宿主负责管理鉴权 | [`admin_api.rs`](../../crates/embedded-idp-axum/src/admin_api.rs) |
@@ -134,6 +134,26 @@
 A01 管理 client 显式准备仅涉及现有管理 client API/CLI 的准备流程；第一批当时没有新HTTP endpoint，也没有新增路由族。A03 第一批仅提供路由盘点，未安装 utoipa、未生成OpenAPI；第二批现已增加普通业务合同，见下节及[合同说明](README.md)。后续其他模块schema批次须逐个对照本清单、handler DTO、`Json`/`Form`/query提取器、动态 `json!` 响应和内容类型，再标注已建模/未建模；状态码、鉴权逻辑、proof精确字节、cookie/CSRF语义需人工合同检查。
 
 租户认证/注册/设备、OIDC、browser及scan路由请求上限为16 KiB（`proof_http.rs`常量），本人roles为GET且没有单独body-limit layer。写接口的no-store由相应router/handler添加；分页读取的tenant/client/business与cursor由各service校验，不能由裸资源ID推断授权。本人roles要求business_id；租户管理查询的tenant_id是目标范围，不是认证身份来源。
+
+## V4 个人身份与租户治理
+
+以下新增合同见[个人身份与租户治理 OpenAPI](personal-governance-openapi.json)，服务器仍需显式装配对应 router；OpenAPI server 是模块本地 `/`，不表示 reference host 已默认启用这些能力。
+
+新增完整路径：`/auth/personal/registrations`、`/auth/personal/registrations/verify`、`/auth/personal/registrations/resend`、`/auth/personal/login`、`/auth/personal/logout`、`/auth/personal/me`、`/auth/personal/tenants`、`/auth/personal/recovery/start`、`/auth/personal/recovery/complete`、`/auth/personal/recovery/result`、`/auth/personal/tenants/{id}/leave`、`/auth/personal/tenant-membership/leave`、`/auth/personal/tenants/{id}/username`、`/auth/personal/tenant-membership/username`、`/auth/personal/tenant-join/preview`、`/auth/personal/tenant-join/intents/{id}/challenge`、`/auth/personal/tenant-join/intents/{id}/challenge/verify`、`/auth/personal/tenant-join/intents/{id}/confirm`、`/auth/register`、`/auth/verify-email`、`/auth/resend-verification`、`/auth/signup/`、`/auth/signup/fields`、`/admin/tenant-governance/self/registration`、`/admin/tenant-governance/self/registration/rotate-link`、`/admin/tenant-governance/self`、`/admin/tenant-governance/self/admins/{subject}`、`/admin/tenant-governance/self/claim-owner`、`/admin/tenant-governance/self/transfer-owner`、`/admin/tenant-governance/self/archive`、`/admin/tenant-governance/self/owner-recovery`、`/admin/tenants/{tenant_id}/owner-recovery`、`/admin/accounts/{account_id}/authentication`、`/admin/accounts/{account_id}/authentication-freeze`、`/admin/accounts/{account_id}/authentication-unfreeze`、`/admin/tenant-branding/self`、`/admin/tenant-branding/self/publish`、`/admin/tenant-branding/self/rollback`、`/admin/tenant-branding/self/logo`、`/admin/tenant-branding/self/logo-preview/{asset}`、`/admin/tenants/{tenant}/branding`、`/admin/tenants/{tenant}/branding/publish`、`/admin/tenants/{tenant}/branding/rollback`、`/admin/tenants/{tenant}/branding/logo`、`/admin/tenants/{tenant}/branding/logo-preview/{asset}`、`/branding/assets/{asset}`。
+
+| 方法与路径 | 装配、认证与边界 |
+| --- | --- |
+| POST `/auth/personal/registrations`, `/auth/personal/registrations/verify`, `/auth/personal/registrations/resend`, `/auth/personal/login` | `personal_account_router` 接收 JSON，要求 Origin 与宿主配置的个人 origin 精确相同。注册和重发返回 202，验证成功返回 204，登录成功返回 200 并设置 HttpOnly 个人会话 Cookie。原密码有效且需补验邮箱时，登录返回 202 和 `{"status":"verification_required"}`，邮箱验证完成后重新登录。[`personal_account.rs`](../../crates/embedded-idp-axum/src/personal_account.rs) |
+| POST `/auth/personal/logout` | 同上；个人 Cookie + 精确 Origin；204并清除个人 Cookie；无 Cookie时也清除本地 Cookie。伪造/过期 Cookie 不会撤销会话。 |
+| GET `/auth/personal/me`, `/auth/personal/tenants` | 同上；个人 Cookie；返回本人账号资料以及当前本人可见的有效租户成员关系（所有者、管理员或该租户已开启普通成员自助）；租户摘要带 `can_set_username` 和 `can_leave`；分页游标绑定本人账号。 |
+| POST `/auth/personal/recovery/start`, `/complete`, `/result` | `personal_password_recovery_router`；无登录 Cookie；要求宿主配置的 Origin 精确匹配；start返回202，complete/result返回 `{completed}`；个人域零租户账号可恢复，历史有效业务成员账号继续沿用原有资格规则。 |
+| POST `/auth/personal/tenants`, `/auth/personal/tenant-membership/leave`, PUT `/auth/personal/tenant-membership/username` | `personal_tenant_router`；个人 Cookie + 精确 Origin；创建返回201，退出/设置用户名返回204；受租户创建配额、owner/受保护管理员和当前注册策略约束；[`personal_tenant.rs`](../../crates/embedded-idp-axum/src/personal_tenant.rs) |
+| POST `/auth/personal/tenants/{id}/leave`, PUT `/auth/personal/tenants/{id}/username` | 同上，tenant id取自路径；按 body 提供 tenant_id 的会员操作也继续挂载。 |
+| POST `/auth/personal/tenant-join/preview`, `/auth/personal/tenant-join/intents/{id}/challenge`, `/auth/personal/tenant-join/intents/{id}/challenge/verify`, `/auth/personal/tenant-join/intents/{id}/confirm` | 同上；每次调用重验个人会话、租户开放策略及链接状态；预览200，发送挑战202，验证204，加入201或幂等200；[`personal_tenant.rs`](../../crates/embedded-idp-axum/src/personal_tenant.rs) |
+| GET/PATCH `/admin/tenant-governance/self/registration`, POST `/admin/tenant-governance/self/registration/rotate-link` | `tenant_registration_settings_router`；管理身份和当前租户授权；JSON；读取/更新/轮换返回200；更新带 `expected_version`，链接轮换使用 request id；[`tenant_registration_settings.rs`](../../crates/embedded-idp-axum/src/tenant_registration_settings.rs) |
+| GET `/admin/tenant-governance/self`, PUT/DELETE `/admin/tenant-governance/self/admins/{subject}`, POST `/admin/tenant-governance/self/claim-owner`, `/transfer-owner`, `/archive`, `/owner-recovery`, `/admin/tenants/{tenant_id}/owner-recovery` | `tenant_governance_router`；管理身份与授权租户范围；变更以版本和 request id 进行并发控制；owner recovery另需目标租户和审计原因；[`tenant_governance.rs`](../../crates/embedded-idp-axum/src/tenant_governance.rs) |
+
+| GET `/admin/accounts/{account_id}/authentication`, POST `/admin/accounts/{account_id}/authentication-freeze`, `/admin/accounts/{account_id}/authentication-unfreeze` | `account_security_admin_router`；平台管理身份；可选 tenant header 仅接受 `0`，business header 禁止；冻结/解冻 JSON 需 reason、expected_version、request_id，可选 `credentials_secured`；返回当前 frozen/version 或变更回执；[`account_security_admin.rs`](../../crates/embedded-idp-axum/src/account_security_admin.rs) |
 
 ## 第一批复审更正（2026-10-25）
 
@@ -220,3 +240,42 @@ A03复审补充：roles/tenant列表的Query提取失败是text/plain 400；登�
 | /admin/auth/browser/security/password/result | 收据能力+原browser guard，无需Cookie |
 
 16KiB/no-store/无Set-Cookie，固定JSON拒绝及结果未知语义见[self-password-change-contract.md](self-password-change-contract.md)。此处不增加密码恢复候选路由，Web尚待实施。
+
+## V4 注册规则、登录渠道与品牌
+
+| 操作 | 模块路径 | 调用条件与效果 |
+| --- | --- | --- |
+| 注册规则与邀请 | GET、PATCH `/admin/tenant-governance/self/registration`，POST `…/registration/rotate-link` | 受保护租户管理员或有权的平台管理员可读取、配置、轮换。邀请明文仅签发时显示。 |
+| 预览与确认入租 | POST `/auth/personal/tenant-join/preview`、`…/intents/{id}/challenge`、`…/challenge/verify`、`…/intents/{id}/confirm` | 绑定本人个人会话、链接和策略版本。需要新邮箱证明时，先完成挑战。 |
+| 补录本域用户名 | PUT `/auth/personal/tenants/{id}/username` 或 `/auth/personal/tenant-membership/username` | 有效成员本人按当前注册规则补录，后者在请求体传租户 ID。 |
+| 平台核准渠道 | GET、PUT `/admin/clients/{client_id}/login-profile` | 有权平台管理会话，按预期版本核准独立客户端的租户、应用身份、回调和 Origin。 |
+| 租户管理已核准渠道 | GET、PATCH `/admin/tenant-governance/self/login-clients/{client_id}` | 当前租户受保护管理员可在平台核准集合内调整生效回调、Origin 及启用状态。 |
+| 打开托管登录页 | GET `/auth/hosted/authorize` | 顶层浏览器提交 OIDC 授权参数。固定租户与当前渠道校验通过后返回同源表单和短期 HttpOnly Cookie。 |
+| 提交或取消登录 | POST `/auth/hosted/login`、`/auth/hosted/cancel` | 同源表单、临时 Cookie 与 CSRF。登录成功后以 303 将授权码与原 state 交给精确匹配的产品回调。 |
+| 固定租户注册页面 | GET `/auth/signup/`、`/auth/signup/fields` | 由宿主绑定固定租户与入口；fields 只读取固定注册表单，开放时返回 `tenant_id`、`tenant_name`、`username_mode` 和发布主题 `theme`；关闭或暂不可用分别返回 404 或 503。 |
+| 租户品牌草稿和发布 | GET、PUT `/admin/tenant-branding/self`，POST `/admin/tenant-branding/self/publish`、`/admin/tenant-branding/self/rollback`；平台对应 `/admin/tenants/{tenant}/branding`、`…/publish`、`…/rollback` | 本域管理会话或平台管理会话。self 路径由当前域解析目标；平台路径只接受平台上下文。草稿 JSON 字段为 `display_name`、`tagline`、`locale`、`primary_color`、`logo_asset_id`、`expected_version`、`request_id`；发布与回滚仅需后两项。 |
+| 暂存与预览 Logo | PUT `/admin/tenant-branding/self/logo`、`/admin/tenants/{tenant}/branding/logo`；GET 对应 `/logo-preview/{asset}` | 管理路径下授权操作。上传 `image/png`，请求体不超过262144字节，必须带 If-Match 与 Idempotency-Key；响应提供 `logo_asset_id`。预览返回 `image/png` 与 `Cache-Control: no-store`。 |
+| 读取发布的 Logo | GET `/branding/assets/{asset}` | 公开读取仅返回活动租户当前发布的 PNG；替换、回滚或停用后的旧地址返回 404。 |
+
+[渠道与托管登录合同](oidc-login-profiles-openapi.json) · [原生及桌面回调示例](../oidc-native-login-examples.md)
+
+## 联合鉴权与服务凭证管理
+
+[独立 OpenAPI 合同](integration-decisions-openapi.json)包含两组可独立挂载的路由，外层前缀由宿主确定。
+
+| 操作 | 模块路径 | 所需身份 |
+|---|---|---|
+| 单项或批量决策 | POST `/integration/v1/decisions` | 服务 Bearer 加正文中的业务 access token |
+| 当前用户资料和业务内角色、权限 | POST `/integration/v1/userinfo` | 服务显式获授 `read_user_info`，绑定的租户、业务和令牌配置须与当前业务用户匹配 |
+| 登记或列举服务 | POST、GET `/admin/integration/services` | 认证管理上下文及目标域的对应权限 |
+| 获取详情 | GET `/admin/integration/services/{id}` | 同上；只返回元数据 |
+| 补发凭证 | POST `/admin/integration/services/{id}/credentials` | 目标域管理权限 |
+| 轮换、撤销 | POST `/admin/integration/services/{id}/credentials/{kid}/rotate`、`/admin/integration/services/{id}/credentials/{kid}/revoke` | 目标域管理或受限轮换权限 |
+| 停用服务 | POST `/admin/integration/services/{id}/disable` | 目标域管理权限 |
+| 选择或核对应用绑定 | GET `/admin/integration/binding-options` | 管理目标内获准的业务及令牌配置。传业务和 profile 可核对单条完整元组 |
+| 按字段读取当前用户资料 | POST `/integration/v2/userinfo` | 相交应用权限与用户授权，启用细粒度模式后可用 |
+| 保存应用授权 | PUT `/admin/integration/services/{id}/grants` | 管理权限、乐观版本和同事务审计 |
+| 查看凭证或企业材料的调用记录 | GET `/admin/integration/services/{id}/credentials/{kid}/usage` | 依赖已启用的诊断存储，查询与凭证详情使用相同的目标域授权 |
+| 读取或更新认证方式 | GET、PUT `/admin/integration/services/{id}/authentication` | 更新时需要管理权限、现行版本和显式确认 |
+| 登记、轮换和撤销企业材料 | GET、POST `/admin/integration/services/{id}/materials`，POST `/admin/integration/services/{id}/materials/{kid}/revoke` | 管理公开公钥和证书身份。轮换可指定旧材料和过渡期 |
+| 发现授权服务器及签发应用令牌 | GET `/.well-known/oauth-authorization-server/integration/oauth`，POST `/integration/oauth/token` | 示例路径从宿主应用 issuer 派生。机密客户端使用 `client_credentials`，支持的认证方法从元数据读取 |

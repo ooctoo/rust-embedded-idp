@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { DeviceRegistrationClient } from "./device-registration-client";
 import styles from "./device-registration.module.css";
+import status from "./device-status.module.css";
 
 type Language = "zh-CN" | "en-US";
 type Phase = "empty" | "prepared" | "provision-unknown" | "pending" | "complete-unknown" | "active" | "abandoned";
@@ -111,7 +112,7 @@ export function DeviceRegistration({ client, language = "zh-CN", className, styl
       <dl className={styles.fields} aria-label={text.target}>
         <dt>{text.tenant}</dt><dd>{target.tenant_id}</dd><dt>{text.client}</dt><dd>{target.client_id}</dd>
         <dt>{text.entry}</dt><dd>{target.entry_id}</dd><dt>{text.device}</dt><dd>{target.device_id}</dd>
-        <dt>{text.phase}</dt><dd><span className={styles.badge} role="status">{phaseLabel}</span></dd>
+        <dt>{text.phase}</dt><dd><span className={status.label} data-state={phase} role="status">{phaseLabel}</span></dd>
         {snapshot.key_id && <><dt>{text.key}</dt><dd>{snapshot.key_id}</dd></>}
       </dl>
       {phase === "empty" && <div className={styles.form}>

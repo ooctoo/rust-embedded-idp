@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
 import {chromium} from '../../../scripts/n2-ci/node_modules/playwright/index.mjs';
-export async function runBrowser({base,password}) {
+export async function runBrowser({base,password,output}) {
  const browser=await chromium.launch({headless:true,...(process.platform==='darwin'?{executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'}:{})});
  const page=await browser.newPage({viewport:{width:1100,height:900}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const login=async()=>{await page.getByLabel('邮箱',{exact:true}).fill('both@example.test');await page.getByLabel('密码',{exact:true}).fill(password);await page.getByRole('button',{name:'登录',exact:true}).click();};
- const choose=async tenant=>{await page.locator('li').filter({hasText:tenant}).getByRole('button',{name:'进入',exact:true}).click();await page.getByTestId('report-panel').getByText(tenant,{exact:true}).waitFor();};
+ const choose=async tenant=>{await page.locator('li').filter({hasText:tenant}).getByRole('button',{name:'进入',exact:true}).click();await page.getByTestId('report-panel').waitFor();await page.getByText(tenant,{exact:true}).waitFor();};
  try {
   await page.goto(base+'/fixed');await login();await page.getByRole('button',{name:'读取单份报告'}).click();await page.getByRole('heading',{name:'tenant-a report r001'}).waitFor();
   await page.reload();await page.getByTestId('report-panel').waitFor();
@@ -24,13 +24,17 @@ export async function runBrowser({base,password}) {
   await page.getByRole('button',{name:'读取已授权报告列表'}).click();await page.locator('.th-report-list').getByText('tenant-a report r001',{exact:true}).waitFor();
   await page.getByRole('button',{name:'继续读取',exact:true}).click();await page.waitForFunction(()=>document.querySelectorAll('.th-report-list li').length===0 && !document.body.textContent.includes('正在读取列表'));assert.equal(await page.getByRole('button',{name:'继续读取',exact:true}).isDisabled(),true);
   await page.setViewportSize({width:320,height:900});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),true);
-  await mkdir('/private/tmp/idp-a05-ui',{recursive:true});await page.screenshot({path:'/private/tmp/idp-a05-ui/business-320.png',fullPage:true});
+  await page.screenshot({path:join(output,'business-320.png'),fullPage:true});
   await page.goto(base+'/management');await page.getByLabel('邮箱',{exact:true}).fill('admin@example.test');await page.getByLabel('密码',{exact:true}).fill(password);await page.getByRole('button',{name:'登录',exact:true}).click();
   await page.getByRole('button',{name:'打开权限目录',exact:true}).click();await page.locator('.embedded-idp-permission-directory').getByText('report::read',{exact:true}).first().waitFor();
-  await page.getByRole('button',{name:'更换目标租户',exact:true}).click();await page.getByLabel('目标租户').selectOption('tenant-b');await page.getByRole('button',{name:'打开权限目录',exact:true}).click();
+  await page.getByRole('combobox',{name:'目标租户'}).press('ArrowDown');await page.getByRole('option',{name:'tenant-b',exact:true}).click();
   await page.locator('.embedded-idp-permission-directory').getByText('report::read',{exact:true}).first().waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),true);
-  await page.screenshot({path:'/private/tmp/idp-a05-ui/management-320.png',fullPage:true});
+  await page.screenshot({path:join(output,'management-320.png'),fullPage:true});
+  const account=page.getByRole('button',{name:'admin@example.test',exact:true});
+  await account.press('ArrowDown');await page.getByRole('menuitem',{name:'退出管理'}).press('Escape');
+  assert.ok(await account.evaluate(el=>el===document.activeElement));
+  await account.click();await page.getByRole('menuitem',{name:'退出管理'}).click();await page.getByLabel('邮箱',{exact:true}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('A05 browser passed: Cookie reload, Fixed/Choose, draft guard, stale response isolation, reports, independent management, 320px');
  } catch (error) { console.error('Browser page at failure:', await page.locator('body').innerText()); throw error; } finally {await browser.close();}

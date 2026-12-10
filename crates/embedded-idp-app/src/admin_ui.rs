@@ -21,6 +21,8 @@ struct AdminUiState {
     api_base: String,
     browser_config: BrowserSessionClientConfig,
     account_security: AccountSecurityUiConfig,
+    governance_enabled: bool,
+    integration_admin_enabled: bool,
 }
 
 // Compatibility constructors keep the default security UI disabled.
@@ -41,6 +43,8 @@ pub fn try_admin_console_router(
         api_base,
         browser_config,
         AccountSecurityUiConfig::default(),
+        false,
+        false,
     )
 }
 
@@ -49,6 +53,8 @@ pub(crate) fn try_admin_console_router_with_security(
     api_base: &str,
     browser_config: BrowserSessionClientConfig,
     account_security: AccountSecurityUiConfig,
+    governance_enabled: bool,
+    integration_admin_enabled: bool,
 ) -> Result<Router, String> {
     let template = asset_bytes("index.html")
         .ok_or_else(|| "management distribution must contain index.html".to_string())?;
@@ -58,6 +64,8 @@ pub(crate) fn try_admin_console_router_with_security(
         api_base,
         &browser_config,
         account_security,
+        governance_enabled,
+        integration_admin_enabled,
     )?;
     let asset_prefix = if base_path == "/" {
         "/assets".to_string()
@@ -69,6 +77,8 @@ pub(crate) fn try_admin_console_router_with_security(
         api_base: api_base.to_string(),
         browser_config,
         account_security,
+        governance_enabled,
+        integration_admin_enabled,
     };
     let assets_route = format!("{asset_prefix}/*path");
     let router = Router::new().route(&assets_route, get(asset));
@@ -96,6 +106,8 @@ async fn index(State(state): State<AdminUiState>) -> Response {
         &state.api_base,
         &state.browser_config,
         state.account_security,
+        state.governance_enabled,
+        state.integration_admin_enabled,
     )
     .expect("management distribution must contain a valid index.html template");
     static_response("text/html; charset=utf-8", html)
@@ -114,6 +126,8 @@ fn render_index_html(
         api_base,
         browser_config,
         AccountSecurityUiConfig::default(),
+        false,
+        false,
     )
 }
 
@@ -123,6 +137,8 @@ fn render_index_html_with_security(
     api_base: &str,
     browser_config: &BrowserSessionClientConfig,
     account_security: AccountSecurityUiConfig,
+    governance_enabled: bool,
+    integration_admin_enabled: bool,
 ) -> Result<Vec<u8>, String> {
     if account_security.recovery && !account_security.enabled {
         return Err("recovery UI requires account security".into());
@@ -175,6 +191,18 @@ fn render_index_html_with_security(
         html_escape_attr(&security_json)
     );
     let head_end = html.find("</head>").expect("count checked");
+    if integration_admin_enabled {
+        html.insert_str(
+            head_end,
+            r#"<meta name="idp-integration-admin" content="enabled">"#,
+        );
+    }
+    if governance_enabled {
+        html.insert_str(
+            head_end,
+            r#"<meta name="idp-tenant-governance" content="enabled">"#,
+        );
+    }
     html.insert_str(head_end, &browser_meta);
     if html.matches("name=\"idp-browser-config\"").count() != 1 {
         return Err("management index template produced an invalid browser config meta".into());
@@ -211,6 +239,79 @@ async fn asset(AxumPath(path): AxumPath<String>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     static_response(content_type(&path), bytes.to_vec())
+}
+
+pub(crate) fn personal_portal_router(recovery_enabled: bool) -> Result<Router, String> {
+    let html = asset_bytes("personal.html")
+        .ok_or("build the V4 personal portal before starting the host")?;
+    let html = std::str::from_utf8(html).map_err(|_| "invalid personal portal template")?;
+    let html = if recovery_enabled {
+        html.replacen(
+            "</head>",
+            r#"<meta name="personal-password-recovery" content="enabled"></head>"#,
+            1,
+        )
+    } else {
+        html.to_owned()
+    };
+    Ok(Router::new()
+        .route(
+            "/personal",
+            get(|| async { Redirect::permanent("/personal/") }),
+        )
+        .route(
+            "/personal/",
+            get(move || {
+                let html = html.clone();
+                async move { static_response("text/html; charset=utf-8", html.into_bytes()) }
+            }),
+        )
+        .route("/personal/assets/*path", get(asset)))
+}
+
+pub(crate) fn fixed_signup_router(
+    service: std::sync::Arc<dyn embedded_idp_core::access::TenantRegistrationService>,
+    tenant: String,
+    entry: String,
+    return_url: String,
+    theme: std::sync::Arc<dyn embedded_idp_axum::HostedLoginThemeProvider>,
+) -> Result<Router, String> {
+    use embedded_idp_core::access::UsernameMode;
+    let html =
+        asset_bytes("signup.html").ok_or("build the V4 signup page before starting the host")?;
+    Ok(Router::new()
+        .route("/auth/signup/", get(move || async move {
+            let mut response = static_response("text/html; charset=utf-8", html.to_vec());
+            response.headers_mut().insert(axum::http::header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+            response
+        }))
+        .route("/auth/signup/assets/*path",get(asset))
+        .route("/auth/signup/fields",get(move || {
+            let service = service.clone();
+            let tenant = tenant.clone();
+            let theme = theme.clone();
+            let entry = entry.clone();
+            let return_url = return_url.clone();
+            async move {
+                let read = tenant.clone();
+                match tokio::task::spawn_blocking(move || service.fixed_signup_form(&read).map(|form|
+                    form.map(|fields| (fields,theme.published(&read,&entry).unwrap_or_default())))).await {
+                    Ok(Ok(Some((fields,theme)))) => {
+                        let mode = match fields.username_mode {
+                            UsernameMode::Off => "off", UsernameMode::Optional => "optional", UsernameMode::Required => "required",
+                        };
+                        static_response("application/json", serde_json::json!({
+                            "tenant_id":tenant,"return_url":return_url,"tenant_name":fields.tenant_name,"username_mode":mode,
+                            "theme":{"name":theme.display_name,"tagline":theme.description,"language":theme.language,
+                                "color":theme.primary_color,"logo":theme.logo_path}
+                        }).to_string().into_bytes())
+                    }
+                    Ok(Ok(None)) => (StatusCode::NOT_FOUND,[(CACHE_CONTROL,"no-store")]).into_response(),
+                    _ => (StatusCode::SERVICE_UNAVAILABLE,[(CACHE_CONTROL,"no-store")]).into_response(),
+                }
+            }
+        })))
 }
 
 fn asset_bytes(path: &str) -> Option<&'static [u8]> {
@@ -279,6 +380,8 @@ mod tests {
                     enabled,
                     recovery: enabled,
                 },
+                false,
+                enabled,
             )
             .unwrap();
             let response = router
@@ -288,6 +391,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
             let html = String::from_utf8(bytes.to_vec()).unwrap();
+            assert_eq!(html.contains("name=\"idp-integration-admin\""), enabled);
             assert_eq!(html.matches("name=\"idp-account-security\"").count(), 1);
             assert!(html.contains(&format!(
                 "&quot;enabled&quot;:{enabled},&quot;recovery&quot;:{enabled}"
@@ -307,7 +411,9 @@ mod tests {
             super::AccountSecurityUiConfig {
                 enabled: false,
                 recovery: true
-            }
+            },
+            false,
+            false,
         )
         .is_err());
         let duplicate = br#"<html><head><meta name="idp-api-base" content="/api"><meta name="idp-account-security" content="x"></head></html>"#;
@@ -332,6 +438,8 @@ mod tests {
             api_base: "/api".to_string(),
             browser_config: full_config(),
             account_security: super::AccountSecurityUiConfig::default(),
+            governance_enabled: false,
+            integration_admin_enabled: false,
         }))
         .await;
 

@@ -17,7 +17,7 @@ const copy = {
   "zh-CN": {
     title: "我的账号安全", close: "返回", sessions: "本人全域会话", loading: "正在读取会话…", empty: "没有可显示的会话。", refresh: "重新读取",
     previous: "上一页", next: "下一页", tenant: "租户", client: "客户端", purpose: "入口", device: "设备", created: "创建时间", expires: "到期时间",
-    active: "有效", expired: "已到期", current: "当前会话", revoke: "撤销此会话", confirm: "确认撤销此会话", cancel: "取消", currentWarn: "这会结束当前会话。",
+    details: "会话详情", active: "有效", expired: "已到期", current: "当前会话", revoke: "撤销此会话", confirm: "确认撤销此会话", cancel: "取消", currentWarn: "这会结束当前会话。",
     password: "修改密码", currentPassword: "当前密码", newPassword: "新密码", confirmPassword: "确认新密码", changePassword: "提交改密", passwordMismatch: "两次输入的新密码不一致。",
     readOnly: "当前未启用安全写操作；你仍可查看本人会话和核对已有操作。", noSession: "当前没有有效登录身份。可以核对已保存的安全操作。",
     record: "安全操作记录", pending: "结果待确认", ready: "可以继续", completed: "操作已完成。请重新登录。", unknown: "结果未知。请核对操作结果，不要创建新的操作。",
@@ -30,7 +30,7 @@ const copy = {
   "en-US": {
     title: "My account security", close: "Back", sessions: "Sessions across my account", loading: "Loading sessions…", empty: "No sessions to display.", refresh: "Reload",
     previous: "Previous", next: "Next", tenant: "Tenant", client: "Client", purpose: "Entry", device: "Device", created: "Created", expires: "Expires",
-    active: "Active", expired: "Expired", current: "Current session", revoke: "Revoke session", confirm: "Confirm revocation", cancel: "Cancel", currentWarn: "This will end your current session.",
+    details: "Session details", active: "Active", expired: "Expired", current: "Current session", revoke: "Revoke session", confirm: "Confirm revocation", cancel: "Cancel", currentWarn: "This will end your current session.",
     password: "Change password", currentPassword: "Current password", newPassword: "New password", confirmPassword: "Confirm new password", changePassword: "Change password", passwordMismatch: "The new passwords do not match.",
     readOnly: "Security writes are not enabled. You can still view your sessions and check existing operations.", noSession: "There is no active identity. You can check a saved security operation.",
     record: "Security operation", pending: "Result pending", ready: "Ready to continue", completed: "Operation completed. Please sign in again.", unknown: "The result is unknown. Check the operation; do not create a new one.",
@@ -138,13 +138,21 @@ function JournalStatus({ identity, features, language = "zh-CN", workflow, snaps
 
 export interface AccountSecurityPanelProps extends CommonProps {}
 export function AccountSecurityPanel(props: AccountSecurityPanelProps) {
+  return useAccountSecurityPanel(props).content;
+}
+
+// The management drawer supplies its own heading and must keep a pending write open.
+export function useAccountSecurityPanel(props: AccountSecurityPanelProps, showHeader = true) {
   const authSnapshot = useIdentity(props.identity);
   const owner = identityOf(authSnapshot.session);
   const { workflow, snapshot } = useWorkflow(props.identity, props.features, props.store);
-  return <AccountSecurityPanelView key={identityKey(owner, props.identity.accountSecurityScope)} {...props} owner={owner} workflow={workflow} snapshot={snapshot} />;
+  const content = <AccountSecurityPanelView key={identityKey(owner, props.identity.accountSecurityScope)}
+    {...props} showHeader={showHeader} owner={owner} workflow={workflow} snapshot={snapshot} />;
+  return { content, busy: snapshot.busy };
 }
 
-function AccountSecurityPanelView({ identity, features, language = "zh-CN", onClose, owner, workflow, snapshot }: AccountSecurityPanelProps & {
+function AccountSecurityPanelView({ identity, features, language = "zh-CN", onClose, showHeader, owner, workflow, snapshot }: AccountSecurityPanelProps & {
+  showHeader: boolean;
   owner?: SecurityIdentity;
   workflow: AccountSecurityWorkflow;
   snapshot: ReturnType<AccountSecurityWorkflow["getSnapshot"]>;
@@ -154,7 +162,8 @@ function AccountSecurityPanelView({ identity, features, language = "zh-CN", onCl
   const [cursorStack, setCursorStack] = useState<(string | undefined)[]>([undefined]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<SecuritySession>();
-  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const revokeTrigger = useRef<HTMLButtonElement>(null);
+  const passwordInput = useRef<HTMLInputElement>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -167,7 +176,7 @@ function AccountSecurityPanelView({ identity, features, language = "zh-CN", onCl
     if (!owner) return;
     const requestedKey = currentKey;
     const generation = ++listGeneration.current;
-    setLoading(true); setFormError("");
+    setLoading(true); setFormError(""); setSelected(undefined);
     try {
       const value = await workflow.listSessions(cursors.at(-1));
       const active = identityOf(identity.getSnapshot().session);
@@ -202,7 +211,7 @@ function AccountSecurityPanelView({ identity, features, language = "zh-CN", onCl
     finally { setCurrentPassword(""); setNewPassword(""); setConfirmPassword(""); }
   }
   return <section className={styles.root} lang={language} aria-busy={snapshot.busy || loading}>
-    <header className={styles.header}><h2>{t.title}</h2>{onClose && <button type="button" className={styles.secondary} disabled={snapshot.busy} onClick={onClose}>{t.close}</button>}</header>
+    {showHeader && <header className={styles.header}><h2>{t.title}</h2>{onClose && <button type="button" className={styles.secondary} disabled={snapshot.busy} onClick={onClose}>{t.close}</button>}</header>}
     {!features?.enabled && <p className={styles.status} role="status">{t.readOnly}</p>}
     {!owner && <p className={styles.status} role="status">{t.noSession}</p>}
     {(formError || snapshot.error) && <p className={styles.alert} role="alert">{formError || messageFor(snapshot.error, language)}</p>}
@@ -210,29 +219,51 @@ function AccountSecurityPanelView({ identity, features, language = "zh-CN", onCl
     {!recoveryRecord && <JournalStatus identity={identity} features={features} language={language} workflow={workflow} snapshot={snapshot} />}
     {recoveryRecord && <RecoveryView identity={identity} features={features} language={language} workflow={workflow} snapshot={snapshot} />}
     <section aria-labelledby={`${id}-sessions`}>
-      <h3 id={`${id}-sessions`}>{t.sessions}</h3>
+      <div className={styles.sessionHeading}>
+        <h3 id={`${id}-sessions`}>{t.sessions}</h3>
+        {canChangePassword && <button type="button" className={styles.quickAction} disabled={snapshot.busy}
+          onClick={() => passwordInput.current?.focus()}>{t.password}</button>}
+      </div>
       {loading && <p className={styles.status} role="status">{t.loading}</p>}
       {!loading && page?.items.length === 0 && <p>{t.empty}</p>}
       <ul className={styles.sessionList}>
-        {page?.items.map(session => <li key={`${session.tenant_id}/${session.session_id}`}>
-          <div className={styles.sessionInfo}>
-            <strong>{session.current ? t.current : `${t.client}: ${session.client_id}`}</strong>
-            <span>{t.tenant}: {session.tenant_id}</span><span>{t.client}: {session.client_id}</span>
-            <span>{t.purpose}: {session.purpose}</span><span>{t.device}: {session.device_id ?? "—"}</span>
-            <span>{t.created}: {formatTime(session.created_at, language)}</span><span>{t.expires}: {formatTime(session.expires_at, language)}</span>
-            <span>{session.status === "active" ? t.active : t.expired}</span>
-          </div>
-          {features?.enabled && owner && (!snapshot.record || snapshot.record.intent.kind === "revoke" && snapshot.record.stage === "ready" && sameIdentity(owner, snapshot.record.intent.owner) && snapshot.record.intent.target_tenant_id === session.tenant_id && snapshot.record.intent.target_session_id === session.session_id) && <button type="button" disabled={snapshot.busy || loading} onClick={() => { setSelected(session); setConfirmRevoke(false); }}>{t.revoke}</button>}
-        </li>)}
+        {page?.items.map(session => {
+          const isSelected = selected?.tenant_id === session.tenant_id && selected.session_id === session.session_id;
+          const record = snapshot.record;
+          const canRevoke = features?.enabled && owner && (!record || record.intent.kind === "revoke" &&
+            record.stage === "ready" && sameIdentity(owner, record.intent.owner) &&
+            record.intent.target_tenant_id === session.tenant_id && record.intent.target_session_id === session.session_id);
+          return <li key={`${session.tenant_id}/${session.session_id}`}>
+            <div className={styles.sessionInfo}>
+              <strong>{session.current ? t.current : `${t.client}: ${session.client_id}`}</strong>
+              <span>{t.tenant}: {session.tenant_id} · {session.status === "active" ? t.active : t.expired}</span>
+              <span>{t.created}: {formatTime(session.created_at, language)}</span>
+              <details>
+                <summary>{t.details}</summary>
+                {session.current && <span>{t.client}: {session.client_id}</span>}
+                <span>{t.purpose}: {session.purpose}</span><span>{t.device}: {session.device_id ?? "—"}</span>
+                <span>{t.expires}: {formatTime(session.expires_at, language)}</span>
+              </details>
+            </div>
+            {canRevoke && <button type="button" className={styles.secondary} disabled={snapshot.busy || loading}
+              aria-expanded={isSelected} aria-controls={isSelected ? `${id}-revoke` : undefined}
+              onClick={event => { revokeTrigger.current = event.currentTarget; setSelected(isSelected ? undefined : session); }}>{t.revoke}</button>}
+            {isSelected && (canRevoke || snapshot.busy) && <div id={`${id}-revoke`} className={styles.confirm} role="group" aria-label={t.confirm}>
+              <p>{`${t.revoke}: ${session.tenant_id} / ${session.session_id}`}</p>
+              {session.current && <p role="status">{t.currentWarn}</p>}
+              <div className={styles.actions}>
+                <button type="button" className={styles.secondary} disabled={snapshot.busy}
+                  onClick={() => { setSelected(undefined); revokeTrigger.current?.focus(); }}>{t.cancel}</button>
+                <button type="button" disabled={snapshot.busy || loading} onClick={() => safeRun(async () => {
+                  await workflow.revoke(session.tenant_id, session.session_id);
+                  setSelected(undefined);
+                  if (!session.current) await load(cursorStack);
+                })}>{t.confirm}</button>
+              </div>
+            </div>}
+          </li>;
+        })}
       </ul>
-      {selected && <div className={styles.confirm}>
-        <p>{`${t.revoke}: ${selected.tenant_id} / ${selected.session_id}`}</p>
-        {selected.current && <p role="status">{t.currentWarn}</p>}
-        {!confirmRevoke ? <button type="button" disabled={snapshot.busy} onClick={() => setConfirmRevoke(true)}>{t.revoke}</button> : <>
-          <button type="button" disabled={snapshot.busy} onClick={() => safeRun(async () => { await workflow.revoke(selected.tenant_id, selected.session_id); setSelected(undefined); setConfirmRevoke(false); if (!selected.current) await load(cursorStack); })}>{t.confirm}</button>
-          <button type="button" className={styles.secondary} onClick={() => { setSelected(undefined); setConfirmRevoke(false); }}>{t.cancel}</button>
-        </>}
-      </div>}
       {owner && <nav className={styles.pagination} aria-label={t.sessions}>
         <button type="button" disabled={cursorStack.length <= 1 || loading} onClick={() => { void load(cursorStack.slice(0, -1)); }}>{t.previous}</button>
         <button type="button" disabled={!page?.next_cursor || loading} onClick={() => { void load([...cursorStack, page?.next_cursor ?? undefined]); }}>{t.next}</button>
@@ -242,7 +273,7 @@ function AccountSecurityPanelView({ identity, features, language = "zh-CN", onCl
     {canChangePassword && <form className={styles.form} onSubmit={event => void changePassword(event)} aria-labelledby={`${id}-password`}>
       <h3 id={`${id}-password`}>{t.password}</h3>
       <label htmlFor={`${id}-current`}>{t.currentPassword}</label>
-      <input id={`${id}-current`} type="password" autoComplete="current-password" required maxLength={4096} disabled={snapshot.busy} value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} />
+      <input ref={passwordInput} id={`${id}-current`} type="password" autoComplete="current-password" required maxLength={4096} disabled={snapshot.busy} value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} />
       <label htmlFor={`${id}-new`}>{t.newPassword}</label>
       <input id={`${id}-new`} type="password" autoComplete="new-password" required maxLength={4096} disabled={snapshot.busy} value={newPassword} onChange={event => setNewPassword(event.target.value)} />
       <label htmlFor={`${id}-confirm`}>{t.confirmPassword}</label>

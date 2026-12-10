@@ -167,8 +167,7 @@ export function TenantManagement({ client, select }: { client: ManagementClient;
   const [search] = Form.useForm();
   const [revision, setRevision] = useState(0);
   const formId = useId().replace(/[^A-Za-z0-9_-]/g, "");
-  return <Card title="租户管理" className="management-card management-workflow-page">
-    <Typography.Paragraph type="secondary">当前使用平台身份。选择管理目标仅决定数据范围，不会切换登录身份。</Typography.Paragraph>
+  return <Card className="management-card management-workflow-page">
     <Form form={search} name={`tenant-search-${formId}`} layout="inline" className="management-filter" onFinish={(v: { tenant_id?: string; name?: string }) => { setFilter({ ...(v.tenant_id?.trim() ? { tenant_id: v.tenant_id.trim() } : {}), ...(v.name?.trim() ? { name: v.name.trim() } : {}) }); setRevision(n => n + 1); }}>
       <Form.Item name="tenant_id" label="租户 ID"><Input allowClear maxLength={128} /></Form.Item><Form.Item name="name" label="名称"><Input allowClear maxLength={256} /></Form.Item><Button htmlType="submit">查询</Button><Button onClick={() => { search.resetFields(); setFilter({}); setRevision(v => v + 1); }}>重置</Button>
     </Form>

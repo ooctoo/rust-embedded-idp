@@ -15,7 +15,7 @@ use serde::{
     Deserialize,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::Read,
     net::SocketAddr,
@@ -37,6 +37,7 @@ pub(crate) struct EntryConfig {
     pub browser: Option<BrowserConfig>,
     pub ui_base_path: Option<String>,
     pub registration_enabled: bool,
+    pub signup_return_url: Option<String>,
     pub oidc_enabled: bool,
     pub device: Option<DeviceEntryConfig>,
     pub scan: Option<crate::scan_composition::ScanConfig>,
@@ -82,6 +83,8 @@ pub(crate) struct AppConfig {
     pub postgres: PgStorageConfig,
     pub email_delivery: Option<EmailDeliveryConfig>,
     pub account_security: Option<AccountSecurityConfig>,
+    pub integration_decisions: Option<IntegrationConfig>,
+    pub personal_account: Option<PersonalEntryConfig>,
     pub tenancy_mode: TenancyMode,
     pub signing_key_file: String,
     pub device_proof_crypto: DeviceProofCrypto,
@@ -90,6 +93,113 @@ pub(crate) struct AppConfig {
     pub business_entries: Vec<EntryConfig>,
     pub reference_business: Option<ReferenceBusinessConfig>,
     pub device_admission_providers: Vec<AdmissionProviderReference>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IntegrationAdminLimit {
+    ReadOnly,
+    RotateOnly,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PersonalEntryConfig {
+    pub origin: String,
+    pub cookie_name: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntegrationConfig {
+    #[serde(default)]
+    pub admin_enabled: bool,
+    #[serde(default)]
+    pub decisions_enabled: bool,
+    #[serde(default)]
+    pub enforce_user_grants: bool,
+    #[serde(default)]
+    pub usage_enabled: bool,
+    pub oauth: Option<IntegrationOAuthConfig>,
+    pub token_profiles: Vec<String>,
+    pub binding_options: Option<Vec<IntegrationBindingOption>>,
+    #[serde(default)]
+    pub user_preauthorizations: Vec<IntegrationUserPreauthorization>,
+    #[serde(default)]
+    pub admin_action_limits: BTreeMap<String, IntegrationAdminLimit>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntegrationOAuthConfig {
+    #[serde(default)]
+    pub private_key_jwt: bool,
+    pub mtls: Option<IntegrationMtlsConfig>,
+    pub issuer: String,
+    pub audience: String,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntegrationMtlsConfig {
+    pub external_origin: String,
+    pub bind_addr: std::net::SocketAddr,
+    pub certificate_der_file: String,
+    pub key_der_file: String,
+    pub client_ca_der_file: String,
+    pub client_crl_der_file: Option<String>,
+}
+impl IntegrationOAuthConfig {
+    pub fn metadata(&self) -> Result<embedded_idp_axum::IntegrationOAuthMetadata, String> {
+        validate_signup_return(&self.issuer)?;
+        let uri: axum::http::Uri = self
+            .issuer
+            .parse()
+            .map_err(|_| "invalid integration OAuth issuer")?;
+        let mtls_origin = self
+            .mtls
+            .as_ref()
+            .map(|settings| {
+                if !settings.external_origin.starts_with("https://") {
+                    return Err("integration mTLS requires an external HTTPS origin".to_owned());
+                }
+                validate_origin(&settings.external_origin, HttpTransportPolicy::Default)?;
+                Ok(settings.external_origin.as_str())
+            })
+            .transpose()?;
+        if !valid_mount(uri.path())
+            || self.issuer.ends_with('/')
+            || self.audience.trim() != self.audience
+            || self.audience.is_empty()
+            || self.audience.len() > 512
+            || self.audience.chars().any(char::is_control)
+        {
+            return Err("invalid integration OAuth issuer or audience".into());
+        }
+        Ok(embedded_idp_axum::IntegrationOAuthMetadata {
+            issuer: self.issuer.clone(),
+            token_endpoint: format!("{}/token", self.issuer),
+            token_path: format!("{}/token", uri.path()),
+            mtls_token_endpoint: mtls_origin.map(|origin| format!("{origin}{}/token", uri.path())),
+            discovery_path: format!("/.well-known/oauth-authorization-server{}", uri.path()),
+        })
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntegrationBindingOption {
+    pub tenant_id: String,
+    pub business_id: String,
+    pub token_profile: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IntegrationUserPreauthorization {
+    pub tenant_id: String,
+    pub account_id: String,
+    pub token_profile: String,
+    pub scopes: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +234,8 @@ struct Runtime {
     email: Option<Email>,
     #[serde(default)]
     account_security: Option<AccountSecurityConfig>,
+    integration_decisions: Option<IntegrationConfig>,
+    personal_account: Option<PersonalEntryConfig>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,6 +381,7 @@ struct Business {
     require_device_proof: bool,
     #[serde(default)]
     registration_enabled: bool,
+    signup_return_url: Option<String>,
     #[serde(default)]
     oidc: Option<OidcProtocol>,
     #[serde(default)]
@@ -401,6 +514,8 @@ impl AppConfig {
             postgres: c.postgres.clone(),
             email_delivery: Some(c.email_delivery.clone()),
             account_security: None,
+            integration_decisions: None,
+            personal_account: None,
             tenancy_mode: c.tenancy_mode,
             signing_key_file: c.signing_key_file.clone(),
             signing_algorithm: c.signing_algorithm,
@@ -417,6 +532,7 @@ impl AppConfig {
                 }),
                 ui_base_path: Some(c.admin_ui_base_path.clone()),
                 registration_enabled: false,
+                signup_return_url: None,
                 oidc_enabled: false,
                 device: None,
                 scan: None,
@@ -433,6 +549,7 @@ impl AppConfig {
                 }),
                 ui_base_path: None,
                 registration_enabled: c.embedded_idp.auth.allow_local_registration,
+                signup_return_url: None,
                 oidc_enabled: false,
                 device: None,
                 scan: None,
@@ -498,6 +615,9 @@ impl AppConfig {
         }
         let d: Document = serde_path_to_error::deserialize(unique.0.into_deserializer())
             .map_err(|e| format!("invalid JSON configuration field: {}", e.path()))?;
+        if d.version != 2 && d.runtime.integration_decisions.is_some() {
+            return Err("runtime.integration_decisions requires version 2".into());
+        }
         if !matches!(d.version, 1 | 2) {
             return Err("unsupported configuration version".into());
         }
@@ -594,6 +714,7 @@ impl AppConfig {
             }),
             ui_base_path: d.management.ui.map(|x| x.base_path),
             registration_enabled: false,
+            signup_return_url: None,
             oidc_enabled: false,
             device: None,
             scan: None,
@@ -621,6 +742,7 @@ impl AppConfig {
                 }),
                 ui_base_path: None,
                 registration_enabled: b.registration_enabled,
+                signup_return_url: b.signup_return_url,
                 oidc_enabled: b.oidc.is_some_and(|o| o.enabled),
                 device: b.device,
                 scan: b.scan,
@@ -669,6 +791,25 @@ impl AppConfig {
                 },
             },
             email_delivery: None,
+            integration_decisions: {
+                let mut integration = d.runtime.integration_decisions;
+                if let Some(mtls) = integration
+                    .as_mut()
+                    .and_then(|i| i.oauth.as_mut())
+                    .and_then(|oauth| oauth.mtls.as_mut())
+                {
+                    mtls.certificate_der_file = resolve_path(base, &mtls.certificate_der_file)?;
+                    mtls.key_der_file = resolve_path(base, &mtls.key_der_file)?;
+                    mtls.client_ca_der_file = resolve_path(base, &mtls.client_ca_der_file)?;
+                    mtls.client_crl_der_file = mtls
+                        .client_crl_der_file
+                        .as_deref()
+                        .map(|path| resolve_path(base, path))
+                        .transpose()?;
+                }
+                integration
+            },
+            personal_account: d.runtime.personal_account,
             account_security: d
                 .runtime
                 .account_security
@@ -811,6 +952,141 @@ impl AppConfig {
         let mut clients = BTreeSet::new();
         let mut cookies = BTreeSet::new();
         let mut paths: Vec<(String, String)> = Vec::new();
+        if let Some(personal) = &self.personal_account {
+            if self.tenancy_mode != TenancyMode::Enabled
+                || self.account_security.is_none()
+                || !email.is_some_and(|settings| settings.mode == "smtp")
+            {
+                return Err(
+                    "runtime.personal_account requires enabled tenancy, account_security and SMTP"
+                        .into(),
+                );
+            }
+            validate_origin(&personal.origin, HttpTransportPolicy::Default)?;
+            let name = &personal.cookie_name;
+            if name.is_empty()
+                || name.len() > 64
+                || name.starts_with("__Host-")
+                || name.starts_with("__Secure-") && !personal.origin.starts_with("https://")
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            {
+                return Err("invalid personal cookie name".into());
+            }
+            cookies.insert(name);
+            paths.push(("personal_account".into(), "/auth/personal".into()));
+            paths.push(("personal_portal".into(), "/personal".into()));
+        }
+        if let Some(integration) = &self.integration_decisions {
+            if !(integration.admin_enabled || integration.decisions_enabled)
+                || integration.token_profiles.is_empty()
+            {
+                return Err("integration_decisions requires an enabled surface and at least one token profile".into());
+            }
+            if !integration
+                .admin_action_limits
+                .keys()
+                .all(|id| valid_id(id))
+            {
+                return Err("integration admin_action_limits keys must be account IDs".into());
+            }
+            let mut selected = BTreeSet::new();
+            for name in &integration.token_profiles {
+                if !selected.insert(name)
+                    || !self.business_entries.iter().any(|entry| {
+                        entry.login_entry == *name
+                            && !entry.require_device_proof
+                            && entry.device.is_none()
+                    })
+                {
+                    return Err("integration token_profiles must name distinct Bearer business entries without device proof".into());
+                }
+            }
+            if let Some(bindings) = &integration.binding_options {
+                let mut unique = BTreeSet::new();
+                for binding in bindings {
+                    if self.tenancy_mode.validate_business_tenant(&binding.tenant_id).is_err()
+                        || embedded_idp_core::access::validate_business_id(&binding.business_id).is_err()
+                        || !selected.contains(&binding.token_profile)
+                        || !unique.insert((&binding.tenant_id,&binding.business_id,&binding.token_profile))
+                        || self.business_entries.iter().any(|entry| entry.login_entry == binding.token_profile
+                            && matches!(&entry.policy, LoginTenantPolicy::Fixed { tenant_id } if tenant_id != &binding.tenant_id))
+                    {
+                        return Err("invalid or duplicate integration binding option".into());
+                    }
+                }
+            }
+            let mut grants = BTreeSet::new();
+            for grant in &integration.user_preauthorizations {
+                if !integration.enforce_user_grants
+                    || embedded_idp_core::access::Uuid::parse_str(&grant.account_id)
+                        .map_or(true, |id| id.to_string() != grant.account_id)
+                    || !integration.binding_options.as_ref().is_some_and(|options| {
+                        options.iter().any(|option| {
+                            option.tenant_id == grant.tenant_id
+                                && option.token_profile == grant.token_profile
+                        })
+                    })
+                    || !self
+                        .business_entries
+                        .iter()
+                        .any(|entry| entry.login_entry == grant.token_profile && entry.oidc_enabled)
+                    || grant.scopes.is_empty()
+                    || grant.scopes.iter().any(|scope| {
+                        !matches!(
+                            scope.as_str(),
+                            "profile" | "email" | "integration.entitlements"
+                        )
+                    })
+                    || !grants.insert((&grant.tenant_id, &grant.account_id, &grant.token_profile))
+                {
+                    return Err("invalid or duplicate integration user preauthorization".into());
+                }
+            }
+            if integration.enforce_user_grants
+                && (!integration.decisions_enabled || integration.binding_options.is_none())
+            {
+                return Err("enforce_user_grants requires the resource API and an explicit integration binding registry".into());
+            }
+            if let Some(oauth) = &integration.oauth {
+                if !integration.enforce_user_grants || oauth.issuer == self.embedded_idp.issuer {
+                    return Err(
+                        "integration OAuth requires fine-grained grants and an independent issuer"
+                            .into(),
+                    );
+                }
+                let meta = oauth.metadata()?;
+                for path in [meta.token_path, meta.discovery_path] {
+                    if paths.iter().any(|(_, existing)| overlaps(existing, &path))
+                        || path.starts_with("/oidc/")
+                        || path.starts_with("/integration/v1/")
+                        || path.starts_with("/integration/v2/")
+                        || path == "/readyz"
+                        || path == "/healthz"
+                    {
+                        return Err("integration OAuth route conflict".into());
+                    }
+                    paths.push(("integration OAuth".into(), path));
+                }
+            }
+            if integration.enforce_user_grants {
+                paths.push((
+                    "selective integration user info".into(),
+                    "/integration/v2/userinfo".into(),
+                ));
+            }
+            if integration.decisions_enabled {
+                paths.push((
+                    "integration decisions".into(),
+                    "/integration/v1/decisions".into(),
+                ));
+                paths.push((
+                    "integration user info".into(),
+                    "/integration/v1/userinfo".into(),
+                ));
+            }
+        }
         if self.business_entries.iter().any(|e| e.oidc_enabled) {
             paths.push(("shared OIDC".into(), "/oidc".into()));
             paths.push(("discovery".into(), "/.well-known".into()));
@@ -884,6 +1160,16 @@ impl AppConfig {
             }
             if e.registration_enabled && !matches!(e.policy, LoginTenantPolicy::Fixed { .. }) {
                 return Err("registration requires a fixed tenant policy".into());
+            }
+            if let Some(url) = e.signup_return_url.as_deref() {
+                if !e.registration_enabled {
+                    return Err(format!(
+                        "signup_return_url requires registration_enabled for {}",
+                        e.login_entry
+                    ));
+                }
+                validate_signup_return(url)
+                    .map_err(|_| format!("invalid signup_return_url for {}", e.login_entry))?;
             }
             if e.registration_enabled && email.is_none() {
                 return Err("registration requires runtime.email".into());
@@ -1125,6 +1411,24 @@ fn validate_origin(origin: &str, policy: HttpTransportPolicy) -> Result<(), Stri
         _ => Err("invalid browser origin".into()),
     }
 }
+fn validate_signup_return(value: &str) -> Result<(), String> {
+    let invalid = || "invalid signup_return_url".to_owned();
+    let uri: axum::http::Uri = value.parse().map_err(|_| invalid())?;
+    let scheme = uri.scheme_str().ok_or_else(invalid)?;
+    let authority = uri.authority().ok_or_else(invalid)?;
+    if value.contains(['\\', '#', '?'])
+        || authority.as_str().contains('%')
+        || !uri.path().starts_with('/')
+        || value != format!("{scheme}://{authority}{}", uri.path())
+    {
+        return Err(invalid());
+    }
+    validate_origin(
+        &format!("{scheme}://{authority}"),
+        HttpTransportPolicy::Default,
+    )
+}
+
 impl Email {
     fn normalize(
         self,
@@ -1233,6 +1537,27 @@ fn reject_nulls(v: &serde_json::Value, key: Option<&str>) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn signup_return_accepts_only_absolute_trusted_transport_without_dynamic_components() {
+        for allowed in [
+            "https://product.example/sign-in",
+            "http://127.0.0.1:3000/login",
+        ] {
+            assert!(super::validate_signup_return(allowed).is_ok(), "{allowed}");
+        }
+        for denied in [
+            "/login",
+            "http://product.example/login",
+            "https://user@product.example/login",
+            "https://product.example/login?next=/elsewhere",
+            "https://product.example/login#account",
+            "javascript:alert(1)",
+            "https://bad%2f.example/login",
+        ] {
+            assert!(super::validate_signup_return(denied).is_err(), "{denied}");
+        }
+    }
+
     use super::*;
     use std::collections::HashMap;
     fn doc() -> serde_json::Value {
@@ -1549,6 +1874,49 @@ mod tests {
             assert!(parse(&bad, &envs()).is_err());
         }
     }
+    #[test]
+    fn integration_decisions_are_opt_in_and_reference_real_bearer_entries() {
+        let mut value = doc();
+        assert!(parse(&value, &envs())
+            .unwrap()
+            .integration_decisions
+            .is_none());
+        value["business_entries"] = serde_json::json!([{
+            "login_entry":"reports-web", "client_id":"reports", "tenant_policy":{"kind":"choose"},
+            "mount_prefix":"/product"
+        }]);
+        value["runtime"]["integration_decisions"] = serde_json::json!({
+            "decisions_enabled":true, "token_profiles":["reports-web"]
+        });
+        assert!(parse(&value, &envs()).is_err());
+        value["version"] = 2.into();
+        let enabled = parse(&value, &envs())
+            .unwrap()
+            .integration_decisions
+            .unwrap();
+        assert!(enabled.decisions_enabled && !enabled.admin_enabled);
+        let mut collision = value.clone();
+        collision["business_entries"][0]["mount_prefix"] = "/integration/v1/userinfo".into();
+        assert!(parse(&collision, &envs()).is_err());
+        value["runtime"]["integration_decisions"]["decisions_enabled"] = false.into();
+        assert!(parse(&value, &envs()).is_err());
+        value["runtime"]["integration_decisions"]["admin_enabled"] = true.into();
+        assert!(parse(&value, &envs()).is_ok());
+        for invalid in [
+            serde_json::json!([]),
+            serde_json::json!(["management"]),
+            serde_json::json!(["unknown"]),
+            serde_json::json!(["reports-web", "reports-web"]),
+        ] {
+            value["runtime"]["integration_decisions"]["token_profiles"] = invalid;
+            assert!(parse(&value, &envs()).is_err());
+        }
+        value["runtime"]["integration_decisions"]["token_profiles"] =
+            serde_json::json!(["reports-web"]);
+        value["business_entries"][0]["require_device_proof"] = true.into();
+        assert!(parse(&value, &envs()).is_err());
+    }
+
     #[test]
     fn oidc_v2_is_explicit_and_reserves_shared_routes() {
         let mut v = doc();

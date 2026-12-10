@@ -5,6 +5,8 @@ mod client_secret;
 mod config;
 mod device_proof;
 mod domain;
+mod oidc_login_channel;
+pub use oidc_login_channel::{classify_legacy_callback, OidcLoginChannel, OidcLoginProfile};
 mod module;
 mod paging;
 mod paths;

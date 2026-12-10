@@ -1,12 +1,13 @@
+import { ManagementStatus } from "./management-status";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Alert, Button, Card, Form, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Form, Input, Modal, Select, Space, Table, Typography } from "antd";
 import { type ManagementClient, type DirectoryPermission, type PermissionDirectoryFilter, type PermissionKey } from "./client";
 import { useCursorPage } from "./pagination";
 import { discardChanges, ReadState, SafeConfirm, useWriteFeedback, WriteFeedback } from "./workflow";
 
 export type PermissionDirectoryClient = Pick<ManagementClient,
   "getSnapshot" | "listPermissionDirectory" | "createPermission" | "updatePermission" | "setPermissionEnabled" | "archivePermission">;
-export interface PermissionDirectoryProps { client: PermissionDirectoryClient; tenant: string; business?: string }
+export interface PermissionDirectoryProps { client: PermissionDirectoryClient; tenant: string; business?: string; showTitle?: boolean }
 
 const categories = { business: "业务权限", tenant: "租户管理权限", platform: "平台管理权限" };
 const keyOf = (p: PermissionKey) => `${p.resource_type}::${p.action}`;
@@ -89,7 +90,7 @@ function DirectoryTable({ client, tenant, business, filter, onLocked }: Permissi
         { title: "权限", render: (_, p) => <><Typography.Text code>{keyOf(p)}</Typography.Text><br />{p.description}</> },
         { title: "业务标识", dataIndex: "business_id" },
         { title: "类别", dataIndex: "category", render: (value: DirectoryPermission["category"]) => categories[value] },
-        { title: "状态", render: (_, p) => <Tag>{p.archived ? "已归档" : p.enabled ? "启用" : "停用"}</Tag> },
+        { title: "状态", render: (_, p) => <ManagementStatus state={p.archived ? "archived" : p.enabled ? "active" : "disabled"}>{p.archived ? "已归档" : p.enabled ? "启用" : "停用"}</ManagementStatus> },
         { title: "操作", render: (_, p) => p.category !== "business" || p.archived || platformOnly
           ? <Typography.Text type="secondary">{p.archived ? "不可更改" : "系统保护"}</Typography.Text>
           : <Space><Button disabled={write.busy || write.blocked} onClick={() => { form.setFieldsValue(p); setDirty(false); write.edit(); setEditing(p); }}>编辑</Button>
@@ -125,7 +126,7 @@ export function PermissionDirectory(props: PermissionDirectoryProps) {
   return <DirectoryScope key={`${props.tenant}:${props.business ?? ""}`} {...props} />;
 }
 
-function DirectoryScope({ client, tenant, business }: PermissionDirectoryProps) {
+function DirectoryScope({ client, tenant, business, showTitle = true }: PermissionDirectoryProps) {
   const filterName = useId();
   const [locked, setLocked] = useState(false);
   const [filterRevision, setFilterRevision] = useState(0);
@@ -133,8 +134,8 @@ function DirectoryScope({ client, tenant, business }: PermissionDirectoryProps) 
   const [filter, setFilter] = useState<PermissionDirectoryFilter>({});
   const [businessFilter, setBusinessFilter] = useState<string>();
   const platform = tenant === "0" && !!client.getSnapshot().capabilities?.tenancy_enabled;
-  return <Card title="权限目录" className="management-card management-workflow-page embedded-idp-permission-directory">
-    <Typography.Paragraph type="secondary">列出当前租户的权限，可按业务标识筛选。普通角色需配置权限集；已分配的业务管理员自动覆盖新增有效权限。</Typography.Paragraph>
+  return <Card title={showTitle ? "权限目录" : undefined} className="management-card management-workflow-page embedded-idp-permission-directory">
+    <Typography.Paragraph type="secondary">业务管理员自动获得新增的有效权限，普通角色需单独分配。</Typography.Paragraph>
     <Form form={filterForm} name={filterName} disabled={locked} layout="inline" className="management-filter" onFinish={(values: { business_id?: string; resource_type?: string; category?: DirectoryPermission["category"]; enabled?: "true" | "false" }) => { setFilterRevision(v => v + 1); setBusinessFilter(values.business_id?.trim() || undefined); setFilter({
       ...(values.resource_type?.trim() ? { resource_type: values.resource_type.trim() } : {}), ...(values.category ? { category: values.category } : {}),
       ...(values.enabled ? { enabled: values.enabled === "true" } : {}),

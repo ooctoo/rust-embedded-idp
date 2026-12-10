@@ -1,17 +1,18 @@
 {
   "name": "@embedded-idp/admin-web",
-  "version": "3.1.0",
+  "version": "4.0.0",
   "packageManager": "pnpm@10.30.1",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && vite build --config vite.management.config.ts && vite build --config vite.scan-code.config.ts && vite build --config vite.embedded.config.ts && tsc -p tsconfig.embedded.json && vite build --config vite.embedded-admin.config.ts && tsc -p tsconfig.embedded-admin.json",
+    "build": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && vite build --config vite.management.config.ts && vite build --config vite.scan-code.config.ts && vite build --config vite.embedded.config.ts && tsc -p tsconfig.embedded.json && vite build --config vite.embedded-admin.config.ts && tsc -p tsconfig.embedded-admin.json && vite build --config vite.redirect.config.ts && tsc -p redirect/tsconfig.json",
     "dev": "vite --config vite.management.config.ts",
     "preview": "vite preview --config vite.management.config.ts",
     "test:embedded-bundle": "node --test embedded/bundle.test.mjs",
     "test": "node --test management/client.test.mjs management/navigation.test.mjs embedded/client.test.mjs embedded/device-client.test.mjs embedded/device-registration-client.test.mjs embedded/device-key-rotation-client.test.mjs embedded/scan-login-protocol.test.mjs embedded/device-scan-client.test.mjs embedded/account-security-client.test.mjs embedded/account-security-workflow.test.mjs"
   },
   "dependencies": {
+    "@ant-design/icons": "5.6.1",
     "@ant-design/pro-card": "2.10.0",
     "@ant-design/v5-patch-for-react-19": "^1.0.3",
     "antd": "^5.29.3",
@@ -24,6 +25,7 @@
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.3.4",
+    "jose": "6.3.0",
     "typescript": "^5.8.3",
     "vite": "^6.2.5"
   }

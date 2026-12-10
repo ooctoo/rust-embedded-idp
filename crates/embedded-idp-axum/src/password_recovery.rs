@@ -32,11 +32,18 @@ const UNAVAILABLE_MESSAGE: &str = "security operation is temporarily unavailable
 struct RecoveryState {
     start: Arc<dyn RecoveryStartService>,
     complete: Arc<dyn RecoveryCompletionService>,
+    accepted_start: bool,
 }
 
 #[derive(Clone)]
 struct GuardState {
     browser: Option<BrowserSessionHttpConfig>,
+    required_origin: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct PersonalRecoveryHttpConfig {
+    pub allowed_origin: String,
 }
 
 #[derive(Deserialize)]
@@ -85,14 +92,43 @@ pub fn password_recovery_router(
     start: Arc<dyn RecoveryStartService>,
     complete: Arc<dyn RecoveryCompletionService>,
 ) -> Router {
-    router("/auth/password-recovery", start, complete, None)
+    router(
+        "/auth/password-recovery",
+        start,
+        complete,
+        None,
+        None,
+        false,
+    )
+}
+
+pub fn personal_password_recovery_router(
+    start: Arc<dyn RecoveryStartService>,
+    complete: Arc<dyn RecoveryCompletionService>,
+    config: PersonalRecoveryHttpConfig,
+) -> Router {
+    router(
+        "/auth/personal/recovery",
+        start,
+        complete,
+        None,
+        Some(config.allowed_origin),
+        true,
+    )
 }
 
 pub fn management_password_recovery_router(
     start: Arc<dyn RecoveryStartService>,
     complete: Arc<dyn RecoveryCompletionService>,
 ) -> Router {
-    router("/admin/auth/password-recovery", start, complete, None)
+    router(
+        "/admin/auth/password-recovery",
+        start,
+        complete,
+        None,
+        None,
+        false,
+    )
 }
 
 pub fn browser_password_recovery_router(
@@ -104,7 +140,7 @@ pub fn browser_password_recovery_router(
         AccessTokenPurpose::Business => "/auth/browser/password-recovery",
         AccessTokenPurpose::Management => "/admin/auth/browser/password-recovery",
     };
-    router(root, start, complete, Some(config))
+    router(root, start, complete, Some(config), None, false)
 }
 
 fn router(
@@ -112,15 +148,24 @@ fn router(
     start: Arc<dyn RecoveryStartService>,
     complete: Arc<dyn RecoveryCompletionService>,
     browser: Option<BrowserSessionHttpConfig>,
+    required_origin: Option<String>,
+    accepted_start: bool,
 ) -> Router {
-    let state = RecoveryState { start, complete };
+    let state = RecoveryState {
+        start,
+        complete,
+        accepted_start,
+    };
     Router::new()
         .route(&format!("{root}/start"), post(start_handler))
         .route(&format!("{root}/complete"), post(complete_handler))
         .route(&format!("{root}/result"), post(result_handler))
         .with_state(state)
         .route_layer(middleware::from_fn_with_state(
-            GuardState { browser },
+            GuardState {
+                browser,
+                required_origin,
+            },
             request_guard,
         ))
         .layer(middleware::from_fn(no_store))
@@ -139,6 +184,19 @@ async fn request_guard(State(state): State<GuardState>, request: Request, next: 
                 "browser request rejected",
             );
         }
+    }
+    if state.required_origin.as_deref().is_some_and(|origin| {
+        request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            != Some(origin)
+    }) {
+        return tenant_error(
+            StatusCode::FORBIDDEN,
+            "browser_origin_rejected",
+            "browser request rejected",
+        );
     }
     let headers = request.headers();
     if request.uri().query().is_some()
@@ -163,13 +221,20 @@ async fn start_handler(State(state): State<RecoveryState>, request: Request) -> 
         operation_id,
         receipt_secret: SecretString::new(body.receipt_secret),
     };
+    let accepted_start = state.accepted_start;
     match call(move || state.start.start_recovery(command)).await {
         Ok(result) => match result.expires_at.duration_since(UNIX_EPOCH) {
-            Ok(expires_at) => Json(StartResponse {
-                handle: result.handle.into_exposed(),
-                expires_at_unix_secs: expires_at.as_secs(),
-            })
-            .into_response(),
+            Ok(expires_at) => {
+                let mut response = Json(StartResponse {
+                    handle: result.handle.into_exposed(),
+                    expires_at_unix_secs: expires_at.as_secs(),
+                })
+                .into_response();
+                if accepted_start {
+                    *response.status_mut() = StatusCode::ACCEPTED;
+                }
+                response
+            }
             Err(_) => unavailable(),
         },
         Err(error) => access_error(error),
@@ -241,7 +306,7 @@ async fn decode_json<T: for<'de> Deserialize<'de>>(
                 StatusCode::REQUEST_TIMEOUT,
                 "request_timeout",
                 "request body read timed out",
-            ))
+            ));
         }
         Ok(Ok(body)) => body,
         Ok(Err(error)) if is_length_limit_error(&error) => {

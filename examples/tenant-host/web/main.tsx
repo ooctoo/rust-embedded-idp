@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { ConfigProvider, Select } from "antd";
+import { AccountMenu } from "../../../web/embedded/account-menu";
 import { createRoot } from "react-dom/client";
 import { ManagementClient, PermissionDirectory } from "../../../web/embedded/admin";
 import { EmbeddedAuth, EmbeddedIdentityClient, IdentityError, type IdentitySnapshot } from "../../../web/embedded";
@@ -67,6 +69,7 @@ function ManagementSurface() {
     setTargetChosen(false);
     setTenants([]);
     if (!state.session || state.selecting) return;
+    void management.verifySession().catch(reason => setError(errorText(reason)));
     setTenants(["tenant-a", "tenant-b"].map(tenant_id => ({tenant_id, name: tenant_id, status: "active"})));
   }, [state.session?.session_id, state.selecting]);
   async function run(operation: () => Promise<void>) {
@@ -81,12 +84,24 @@ function ManagementSurface() {
   }
   if (!config?.management_enabled) return <section className="th-card"><h2>独立管理组件</h2><p>{config ? "此示例未启用管理目录。" : error || "正在读取管理配置…"}</p><a href="/">返回业务入口</a></section>;
   return <main className="th-main">
-    <header className="th-header"><div><p>示例管理入口</p><h1>权限目录</h1></div><a href="/">返回业务工作台</a></header>
+    <header className="th-header"><h1>权限目录</h1><div className="th-header-actions">
+      <a href="/">返回业务工作台</a>
+      {state.session && <AccountMenu name={state.accountName || "我的账号"} disabled={busy} logoutLabel="退出管理" onLogout={() => void run(() => management.logout())} />}
+    </div></header>
     {error && <p role="alert" className="th-alert">{error}</p>}
     {!state.capabilities ? <section className="th-card"><h2>连接管理服务</h2><button disabled={busy} onClick={() => void run(() => management.loadCapabilities())}>重试</button></section>
-      : state.session && !targetChosen ? <section className="th-card"><h2>选择管理目标租户</h2><p>这是与业务会话分开的平台管理身份；请选择权限目录目标。</p><label htmlFor="management-tenant">目标租户</label><select id="management-tenant" value={tenant} onChange={event => setTenant(event.target.value)}>{tenants.map(item => <option value={item.tenant_id} key={item.tenant_id}>{item.name} ({item.tenant_id})</option>)}</select><button disabled={busy || !tenants.some(item => item.tenant_id === tenant && item.status === "active")} onClick={() => setTargetChosen(true)}>打开权限目录</button><button className="th-secondary" disabled={busy} onClick={() => void run(() => management.logout())}>退出管理</button></section>
-      : state.session ? <><section className="th-card"><h2>独立管理身份</h2><p>管理身份固定在平台域 0，当前权限目录目标为租户 {tenant}；目录 API 使用单独的 Management Bearer。</p><div className="th-actions"><button onClick={() => setTargetChosen(false)}>更换目标租户</button><button className="th-secondary" disabled={busy} onClick={() => void run(() => management.logout())}>退出管理</button></div></section><PermissionDirectory client={management} tenant={tenant} business="reports" /></>
-      : <section className="th-card"><h2>管理登录</h2><p>管理 Cookie 仅用于会话恢复；目录 API 以单独的管理 Bearer 认证。</p><form className="th-form" onSubmit={event => void login(event)}><label htmlFor="admin-email">邮箱</label><input id="admin-email" autoComplete="username" type="email" required maxLength={320} value={email} onChange={event => setEmail(event.target.value)} /><label htmlFor="admin-password">密码</label><input id="admin-password" autoComplete="current-password" type="password" required maxLength={4096} value={password} onChange={event => setPassword(event.target.value)} /><button disabled={busy}>{busy ? "处理中…" : "登录"}</button></form></section>}
+      : state.session ? <>
+        <section className="th-card">
+          <label htmlFor="management-tenant">目标租户</label>
+          <Select id="management-tenant" value={tenant} virtual={false} style={{width: "100%", maxWidth: 400}}
+            options={tenants.map(item => ({value: item.tenant_id, label: item.name, disabled: item.status !== "active"}))}
+            onChange={value => {setTenant(value); setTargetChosen(true);}} />
+          {!targetChosen && <div className="th-actions"><button disabled={busy || !tenants.some(item => item.tenant_id === tenant && item.status === "active")}
+            onClick={() => setTargetChosen(true)}>打开权限目录</button></div>}
+        </section>
+        {targetChosen && <PermissionDirectory client={management} tenant={tenant} business="reports" />}
+      </>
+      : <section className="th-card"><h2>管理登录</h2><p>使用平台管理员账号打开租户权限目录。</p><form className="th-form" onSubmit={event => void login(event)}><label htmlFor="admin-email">邮箱</label><input id="admin-email" autoComplete="username" type="email" required maxLength={320} value={email} onChange={event => setEmail(event.target.value)} /><label htmlFor="admin-password">密码</label><input id="admin-password" autoComplete="current-password" type="password" required maxLength={4096} value={password} onChange={event => setPassword(event.target.value)} /><button disabled={busy}>{busy ? "处理中…" : "登录"}</button></form></section>}
   </main>;
 }
 
@@ -180,21 +195,20 @@ function BusinessSurface() {
   const visibleDetails = details?.key === scope ? details : undefined;
   const visiblePage = page?.key === scope ? page.value : undefined;
   return <main className="th-main">
-    <header className="th-header"><div><p>Enabled 嵌入宿主示例</p><h1>租户报告工作台</h1><span>业务 client 与租户均由固定入口配置、登录结果及服务端会话确定。</span></div>{config?.management_enabled && <a href="/management">独立管理入口</a>}</header>
+    <header className="th-header"><h1>租户报告工作台</h1>{config?.management_enabled && <a href="/management">独立管理入口</a>}</header>
     <nav className="th-entry" aria-label="登录入口"><button aria-pressed={entry === "fixed"} onClick={() => changeEntry("fixed")}>固定租户入口</button><button aria-pressed={entry === "choose"} onClick={() => changeEntry("choose")}>选择租户入口</button></nav>
     {error && <p role="alert" className="th-alert">{error}</p>}
-    <div className="th-grid"><section><EmbeddedAuth client={identity} businessId="reports" beforeSessionChange={beforeSessionChange} />{state.selecting && <p className="th-note">进入租户前会从服务端确认成员关系；草稿确认已由登录组件处理。</p>}</section>
-      {showPanel && <section className="th-card" data-testid="report-panel"><h2>报告业务界面</h2><p>租户 <strong>{state.session!.tenant_id}</strong> · 业务授权标识 <code>report::read</code></p>
+    <div className="th-grid"><section><EmbeddedAuth client={identity} businessId="reports" beforeSessionChange={beforeSessionChange} /></section>
+      {showPanel && <section className="th-card" data-testid="report-panel"><h2>业务报告</h2>
         <label htmlFor="example-draft">本地未保存草稿</label><textarea id="example-draft" rows={3} value={draft} onChange={event => { draftDirty.current = event.target.value.length > 0; setDraft(event.target.value); }} placeholder="此输入不会提交到业务 API" />
         <form className="th-form" onSubmit={submitDetail}><label htmlFor="report-id">报告 ID</label><input id="report-id" value={reportId} maxLength={128} onChange={event => setReportId(event.target.value)} /><button disabled={busy}>{busy ? "正在读取…" : "读取单份报告"}</button></form>
-        {visibleDetails?.message && <p role="status" className="th-alert">{visibleDetails.message}</p>}{visibleDetails?.report && <article><small>{visibleDetails.report.tenant_id} / {visibleDetails.report.report_id}</small><h3>{visibleDetails.report.title}</h3><p>{visibleDetails.report.body}</p></article>}
+        {visibleDetails?.message && <p role="status" className="th-alert">{visibleDetails.message}</p>}{visibleDetails?.report && <article><small>{visibleDetails.report.report_id}</small><h3>{visibleDetails.report.title}</h3><p>{visibleDetails.report.body}</p></article>}
         <div className="th-form"><label htmlFor="report-prefix">列表 ID 前缀筛选</label><input id="report-prefix" value={prefix} maxLength={128} onChange={event => { setPrefix(event.target.value); setPage(undefined); setCursor(undefined); requestGeneration.current++; setBusy(false); setListBusy(false); }} /><button disabled={listBusy} onClick={() => loadPage()}>{listBusy ? "正在读取列表…" : "读取已授权报告列表"}</button></div>
-        {error && <p role="status" className="th-alert">{error}</p>}{visiblePage && <><ul className="th-report-list">{visiblePage.items.map(item => <li key={item.report_id}><strong>{item.title}</strong><span>{item.tenant_id} / {item.report_id}</span></li>)}</ul><div className="th-actions"><button className="th-secondary" disabled={!cursor || listBusy} onClick={() => loadPage()}>返回首页</button><button disabled={!visiblePage.has_more || listBusy || !visiblePage.next_cursor} onClick={() => loadPage(visiblePage.next_cursor ?? undefined)}>继续读取</button></div><p className="th-note">列表不显示总数；空页也可能有下一页，请继续读取。</p></>}</section>}
+        {visiblePage && <><ul className="th-report-list">{visiblePage.items.map(item => <li key={item.report_id}><strong>{item.title}</strong><span>{item.report_id}</span></li>)}</ul><div className="th-actions"><button className="th-secondary" disabled={!cursor || listBusy} onClick={() => loadPage()}>返回首页</button><button disabled={!visiblePage.has_more || listBusy || !visiblePage.next_cursor} onClick={() => loadPage(visiblePage.next_cursor ?? undefined)}>继续读取</button></div>{visiblePage.items.length === 0 && <p className="th-note">{visiblePage.has_more ? "本页没有可读取的报告，可继续查看下一页。" : "没有更多可读取的报告。"}</p>}</>}</section>}
     </div>
-    <footer className="th-note">Fixed 与 Choose 使用不同 client 和 Cookie Path。Cookie 多标签页采用共享会话协调，不能让同一入口的不同标签保持不同租户。</footer>
   </main>;
 }
 
 function App() { return location.pathname === "/management" ? <ManagementSurface /> : <BusinessSurface />; }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(<ConfigProvider theme={{token: {colorPrimary: "#405b83", colorText: "#23344d", colorPrimaryBg: "#e8edf5"}}}><App /></ConfigProvider>);

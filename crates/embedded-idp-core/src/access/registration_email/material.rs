@@ -12,6 +12,7 @@ pub struct PreparedRegistrationEmail {
     request: [u8; 32],
     email_cipher: Vec<u8>,
     password_cipher: Vec<u8>,
+    username: Option<String>,
 }
 impl std::fmt::Debug for PreparedRegistrationEmail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -27,6 +28,29 @@ impl PreparedRegistrationEmail {
         password: &SecretString,
         display_name: Option<&str>,
     ) -> Result<Self, RegistrationEmailError> {
+        Self::prepare_with_username(
+            scope,
+            crypto,
+            operation,
+            email,
+            password,
+            display_name,
+            None,
+        )
+    }
+    pub fn prepare_with_username(
+        scope: &RegistrationEmailScope,
+        crypto: &impl RegistrationEmailCrypto,
+        operation: Uuid,
+        email: &str,
+        password: &SecretString,
+        display_name: Option<&str>,
+        username: Option<&str>,
+    ) -> Result<Self, RegistrationEmailError> {
+        if let Some(alias) = username {
+            crate::access::normalized_tenant_username(alias)
+                .map_err(|_| RegistrationEmailError::InvalidInput("username"))?;
+        }
         let email = CanonicalRegistrationEmail::parse(email)?;
         if display_name.is_some_and(|s| {
             s.is_empty() || s.chars().count() > 128 || s.chars().any(char::is_control)
@@ -37,16 +61,20 @@ impl PreparedRegistrationEmail {
         let context = Uuid::now_v7();
         let seed = crypto.random_seed()?;
         let token = crypto.context_token(scope, &seed);
-        let payload = encode_fields(&[
+        let mut payload = encode_fields(&[
             email.identity().as_bytes(),
             password.expose_secret().as_bytes(),
             display_name.unwrap_or("").as_bytes(),
         ]);
+        if let Some(alias) = username {
+            payload.extend(encode_fields(&[alias.as_bytes()]));
+        }
         let candidate = encode_fields(&[
             hash.expose_secret().as_bytes(),
             display_name.unwrap_or("").as_bytes(),
         ]);
         Ok(Self {
+            username: username.map(str::to_owned),
             scope: scope.clone(),
             operation,
             context,
@@ -62,6 +90,9 @@ impl PreparedRegistrationEmail {
             email_cipher: crypto.seal("email", scope, &context, email.identity().as_bytes())?,
             password_cipher: crypto.seal("candidate", scope, &context, &candidate)?,
         })
+    }
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
     }
     pub fn scope(&self) -> &RegistrationEmailScope {
         &self.scope

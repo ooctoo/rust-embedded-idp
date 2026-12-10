@@ -49,6 +49,13 @@ pub trait AccessReadStore: Send + Sync {
 /// to another tenant. Any failure rolls back all three writes. No tokens issued.
 /// No implementation is wired to the legacy public registration flow yet.
 pub trait TenantRegistrationStore: Send + Sync {
+    fn fixed_signup_form(
+        &self,
+        _tenant: &str,
+        _entry: &str,
+    ) -> Result<Option<super::FixedSignupForm>, StoreError> {
+        Ok(None)
+    }
     fn create_registered_account(
         &self,
         registration: &TenantRegistration,
