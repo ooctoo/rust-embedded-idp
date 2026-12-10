@@ -35,7 +35,7 @@ export async function checkEmbeddedMemberDirectory(browser, { origin, admins, pr
         }
       });
       await page.goto(origin + mount);
-      const target = page.getByLabel("宿主目标租户");
+      const target = page.locator('label:has-text("宿主目标租户") + div');
       const selectTarget = async name => {
         await target.click();
         await page.getByRole("option", { name, exact: true }).click();

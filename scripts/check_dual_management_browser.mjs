@@ -61,7 +61,7 @@ export async function checkDualManagementBrowser(browser, fixture) {
     await button(platform, "管理 " + products[0]).waitFor();
 
     const [a, b] = products;
-    const target = tenant.getByLabel("宿主目标租户");
+    const target = tenant.locator('label:has-text("宿主目标租户") + div');
     const selectTarget = async name => {
       await target.click();
       await tenant.getByRole("option", { name, exact: true }).click();
