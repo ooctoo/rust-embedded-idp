@@ -1,20 +1,51 @@
-# 独立 HTTP 报告产品示例
+# Standalone HTTP Report Product Example
 
-服务使用 Node.js 22 标准库。报告数据来自本产品的 `reports.json`，其中租户 A、B 都有 `sample-report`。每个租户的示例列表是一个不超过 100 项的固定页。产品通过 HTTP 使用 IDP 的联合决策，不需要 Rust 库、IDP 数据库连接或管理凭证。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-用有权管理员为目标租户登记服务及 `(reports, reports-web)` 绑定，将一次性凭证通过服务器秘密存储提供到仅服务账号可读的文件。用环境变量 `REPORT_CREDENTIAL_FILE` 指向此文件，`REPORT_TENANT` 设为 `tenant-a`，`REPORT_BUSINESS` 设为 `reports`，`REPORT_TOKEN_PROFILE` 设为 `reports-web`；`REPORT_DECISIONS_URL` 为完整的 HTTPS 决策端点（本地测试允许回环 HTTP）。从仓库根运行：
+This product service uses only the Node.js 22 standard library. Report data
+comes from its own `reports.json` (both `tenant-a` and `tenant-b` contain
+`sample-report`, with fixed pages of up to 100 items per tenant). It calls the
+IdP's `POST /integration/v1/decisions` endpoint over HTTP — requiring **no
+Rust crates, no IdP database connection, and no management credentials**.
+
+## Running
+
+Have an authorized administrator register a service and `(reports, reports-web)`
+binding for the target tenant, and place the one-time credential secret into a
+service-account-only file. Set:
+
+- `REPORT_CREDENTIAL_FILE` — path to the credential file
+- `REPORT_TENANT` — target tenant (e.g. `tenant-a`)
+- `REPORT_BUSINESS` — business ID (e.g. `reports`)
+- `REPORT_TOKEN_PROFILE` — registered token profile (e.g. `reports-web`)
+- `REPORT_DECISIONS_URL` — full HTTPS decisions URL (loopback HTTP allowed
+  for local testing)
+
+Start from the repository root:
 
 ```sh
 node examples/http-report-product/server.mjs
 ```
 
-服务默认监听 `127.0.0.1:4080`，可通过 `REPORT_PORT` 调整。客户端在 `GET /api/reports/sample-report` 或 `GET /api/reports` 上发送其业务 Bearer token。服务凭证只用于后端访问 IDP。换密时使用新凭证启动实例，再从管理端提前退役旧证。
+The server listens on `127.0.0.1:4080` by default (override with
+`REPORT_PORT`). Clients send their business Bearer token to
+`GET /api/reports/sample-report` or `GET /api/reports`; the service credential
+is used exclusively on the backend-to-IdP call. For zero-downtime key rotation,
+start instances with the new credential, then retire the overlapping old
+credential in the management console.
 
-运行 `node --test examples/http-report-product/client.test.mjs` 验证产品 HTTP 响应和协议故障处理。上游跨进程验收说明与用例见[实施计划](../../docs/integration-decisions-implementation-plan.md)。
+Run unit tests for HTTP responses and protocol failure handling:
 
-## 上游端到端验证
+```sh
+node --test examples/http-report-product/client.test.mjs
+```
 
-具备 Node 22、OpenSSL、Docker 和仓库 Rust 工具链后，从仓库根执行以下命令。验收使用一次性 PostgreSQL 18、独立进程的参考宿主、真实 OIDC 授权码流程和独立报告容器。输出目录必须尚不存在。
+## Upstream end-to-end verification
+
+Requires Node.js 22, OpenSSL, Docker, and the repository Rust toolchain. Runs
+an ephemeral PostgreSQL 18 container, a separate reference host process, a real
+OIDC authorization-code flow, and an isolated report container (the output
+directory must not already exist):
 
 ```sh
 pnpm --dir web install --frozen-lockfile
@@ -27,4 +58,8 @@ python3 -B scripts/run_integration_decisions_e2e.py \
   --image postgres:18.6-bookworm --output /tmp/idp-decisions-e2e-001
 ```
 
-脚本支持 `CARGO_TARGET_DIR`。报告容器使用 Docker 的 `none` 网络，测试夹具经标准输入/输出仅中转固定决策路径；产品进程在容器内通过真实 TCP HTTP 访问该路径。产品没有数据库地址、IDP 源码或管理凭证。执行摘要 `execution.json` 只保存用例、状态、隔离检查和版本证据。真实产品需使用其自身的构建和报告入口另行签收。
+The report container runs with `--network none`; the test harness relays only
+the fixed decisions path over stdin/stdout so the product process has zero
+access to the database, IdP source, or management credentials. See the
+[integration decisions design](../../docs/integration-decisions-design.md) and
+[implementation plan (Chinese)](../../docs/integration-decisions-implementation-plan.md).

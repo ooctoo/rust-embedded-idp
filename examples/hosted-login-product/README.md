@@ -1,21 +1,40 @@
-# 用自己的产品页面发起托管登录
+# Hosted Login Product Example (SPA & BFF)
 
-本示例包含一个 HTTPS 产品站点和两个分别登记的客户端。用户从产品站点跳转到 IDP，在 IDP 输入账号密码，完成后回到已登记的产品回调地址。[本地启动和试用步骤](../../docs/v4-local-experience.md)
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-| 模式 | SDK 入口 | 产品如何处理回调 |
+This example pairs an HTTPS product site with two separately registered OIDC
+clients. Users navigate from the product site to the IdP's hosted login form
+(`GET /auth/hosted/authorize`), enter credentials on the IdP origin, and
+return to the registered product callback. See the
+[local V4 experience guide](../../docs/v4-local-experience.md) for startup and
+walkthrough steps.
+
+| Mode | SDK entry | How the product handles callbacks |
 | --- | --- | --- |
-| 浏览器 SPA | `@embedded-idp/redirect` | 用户点击登录时调用 `beginLogin(config)`。在当前标签页的固定回调路径调用 `completeLogin(config)`，验证通过后使用返回的业务身份。访问令牌放在内存中。 |
-| 服务端 BFF | `@embedded-idp/redirect/server` | 服务端调用 `beginServerLogin(config)`，保存返回的 `transaction`，并将浏览器重定向到 `target`。收到回调时，用本次浏览器的 HttpOnly Cookie 取出并一次性删除事务，调用 `completeServerLogin(config, transaction, callbackUrl, clientSecret)`。业务令牌留在服务端。 |
+| Browser SPA | `@embedded-idp/redirect` | Call `beginLogin(config)` when the user clicks sign in. On the fixed callback route in the same tab, call `completeLogin(config)` and use the returned business identity. Access tokens remain in memory only. |
+| Server BFF | `@embedded-idp/redirect/server` | On the server, call `beginServerLogin(config)`, store the returned `transaction`, and redirect the browser to `target`. On callback, read and delete the transaction once via the browser's HttpOnly cookie, then call `completeServerLogin(config, transaction, callbackUrl, clientSecret)`. Business tokens stay server-side. |
 
-`config` 由产品提供，包含 `issuer`、`clientId`、`tenantId`、`redirectUri` 和 `idTokenAlgorithm`。同一产品使用 SPA 和 BFF 时需要两个 client ID。平台登记精确回调和 SPA 的浏览器 Origin，租户可进一步收窄。验证 ID token 时，SDK 从预配置的 issuer 读取公钥，并检查受众、租户和本次事务的 nonce。
+The product supplies `config` with `issuer`, `clientId`, `tenantId`,
+`redirectUri`, and `idTokenAlgorithm`. A product supporting both SPA and BFF
+registers two separate client IDs. The platform registers exact callbacks and
+SPA browser origins; tenants can further narrow the active subset. When
+verifying ID tokens, the SDK fetches public keys from the preconfigured issuer
+and validates audience, tenant, and transaction nonce.
 
-示例中的 BFF 用当前服务端会话持有的 access token 读取独立报告服务。报告服务带自己的凭证向 IDP 查询实例权限，允许后才读取对应的报告。BFF 浏览器只持有产品的会话 Cookie。
+In this example, the BFF uses its server-side access token to call the
+[standalone HTTP report product](../http-report-product/README.md), which in
+turn calls `POST /integration/v1/decisions` with its own scoped service
+credential. The browser holds only the product's own session cookie.
 
-构建和验证独立包：
+## Build and verify the redirect SDK
 
 ```sh
 pnpm --dir web build
 node --test web/redirect/packed.test.mjs
 ```
 
-运行测试会在临时目录打包 SDK，用独立锁文件重新安装，再实际验证签名、租户、nonce、state、过期以及回调重放。集成示例使用该本地产物。Web 协议以外的系统关联与签名配置见[原生登录示例](../../docs/oidc-native-login-examples.md)。
+The test packs `@embedded-idp/redirect` in a temporary directory, installs it
+with an isolated lockfile, and verifies signature, tenant, nonce, state,
+expiration, and callback replay protection. For native mobile and desktop
+callback registration, see
+[native and desktop login callback examples](../../docs/oidc-native-login-examples.md).

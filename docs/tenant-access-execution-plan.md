@@ -19,9 +19,9 @@
 
 ## 本地验证入口
 
-参考服务的三个模板统一位于仓库根目录：[共享配置](../.env.example)、[无租户模式](../.env.disabled.example)、[带租户模式](../.env.enabled.example)。`./scripts/dev_env.sh <mode> init` 只复制缺失配置，不覆盖本机文件。两模式可共用一个 PostgreSQL 数据库，但必须使用不同 schema 和端口；参考服务默认 schema 为 `embedded_idp_disabled_v2` / `embedded_idp_enabled_v2`。schema 名的 `_v2` 是参考服务开发脚本防误用约束，数据库结构版本写在 `access_state.module_version` 中。不要把旧 schema 的表删除视作自动迁移。无租户嵌入宿主示例使用[自己的配置和启动命令](../examples/no-tenant-host/README.md)，不读取这些根目录配置；带租户嵌入体验留待后续。
+参考服务的三个模板统一位于仓库根目录：[共享配置](../.env.example)、[无租户模式](../.env.disabled.example)、[带租户模式](../.env.enabled.example)。`./scripts/dev_env.sh <mode> init` 只复制缺失配置，不覆盖本机文件。两模式可共用一个 PostgreSQL 数据库，但必须使用不同 schema 和端口；参考服务默认 schema 为 `embedded_idp_disabled_v2` / `embedded_idp_enabled_v2`。schema 名的 `_v2` 是参考服务开发脚本防误用约束，数据库结构版本写在 `access_state.module_version` 中。不要把旧 schema 的表删除视作自动迁移。无租户嵌入宿主示例使用[自己的配置和启动命令](../examples/no-tenant-host/README.zh-CN.md)，不读取这些根目录配置；带租户嵌入体验留待后续。
 
-先运行 `pnpm --dir web install --frozen-lockfile`，再按[参考服务启动步骤](standalone-app-v1.md)准备密钥、两个 schema 和各自管理员。开发脚本启动前会构建 Web；参考服务的管理页分别位于 `127.0.0.1:9100` 和 `127.0.0.1:9200`。构建与回归命令见 [README](../README.md#验证与文档)。实时 PostgreSQL 测试只使用显式的 `EMBEDDED_IDP_TEST_PG_CONNECTION_URI`，在随机临时 schema 运行，不修改应用 schema。
+先运行 `pnpm --dir web install --frozen-lockfile`，再按[参考服务启动步骤](standalone-app-v1.md)准备密钥、两个 schema 和各自管理员。开发脚本启动前会构建 Web；参考服务的管理页分别位于 `127.0.0.1:9100` 和 `127.0.0.1:9200`。构建与回归命令见 [README](../README.zh-CN.md#验证)。实时 PostgreSQL 测试只使用显式的 `EMBEDDED_IDP_TEST_PG_CONNECTION_URI`，在随机临时 schema 运行，不修改应用 schema。
 
 ## 本次验证
 

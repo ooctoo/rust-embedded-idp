@@ -1,32 +1,45 @@
-# Docker Compose 快速启动
+# Docker Compose Quick Start
 
-这是 **本机试用与宿主集成** 的参考服务，不是面向公网的生产部署。
-需要 Docker Engine 或 Docker Desktop，以及支持 `up --wait` 的 Docker Compose v2。
-镜像从当前 checkout 构建，不需要本机安装 Rust、Node.js、pnpm 或 PostgreSQL；
-第一次构建需要网络。当前流程不依赖已发布的容器镜像。
+[English](docker-quickstart.md) | [简体中文](docker-quickstart.zh-CN.md)
 
-## 首次启动
+This setup runs the reference host for **local trial and host integration**; it
+is not a public production deployment. It requires Docker Engine or Docker
+Desktop and Docker Compose v2 with `up --wait`. The image is built from the
+current checkout, so no local Rust, Node.js, pnpm, or PostgreSQL installation
+is required; the first build requires network access. No prebuilt container
+image is needed.
 
-在仓库根目录执行：
+## First start
+
+From the repository root:
 
 ```bash
 ./scripts/docker_quickstart.sh admin@example.test
 ```
 
-按提示输入你自己选择的管理员密码（不回显，不写入环境文件，也不作为命令行参数）。
-脚本启动独立的 PostgreSQL、初始化默认 `tenant_v6` schema、创建初始平台管理员，
-然后等待应用就绪。打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/)，
-使用上述邮箱和密码登录。默认启用多租户，初始管理员属于平台管理域 `0`；
-可在平台界面创建租户和第一个租户管理员。
-需要换端口时先设置 `export IDP_DOCKER_PORT=19200`，后续命令保持同一个值。
-浏览器须使用显示的 `127.0.0.1` 地址，不能换成 `localhost`，因为浏览器会话校验完整来源。
+Enter your chosen administrator password when prompted (no echo; never written
+to an env file or passed as a CLI argument). The script starts an isolated
+PostgreSQL container, initializes the default `tenant_v6` schema, creates the
+initial platform administrator, and waits until the service is ready. Open
+[http://127.0.0.1:9200/](http://127.0.0.1:9200/) and sign in with that email
+and password. Multi-tenancy is enabled by default, and the initial
+administrator belongs to platform management domain `0`; from the platform
+console you can create tenants and their first tenant administrator.
 
-PostgreSQL 没有发布到宿主机；仅在 Compose 私有网络内可访问。Web 端口仅绑定宿主
-回环地址。未配置 SMTP，注册验证邮件默认使用参考服务的本地日志模式；
-只对合成测试账号使用该模式，不要暴露日志或用它处理真实用户。
-TLS、公开域名、邮件、密钥轮换、生产数据库权限及备份恢复由部署方负责。
+To use a different port, set `export IDP_DOCKER_PORT=19200` first and keep the
+same value for subsequent commands. Open the exact `127.0.0.1` URL shown — do
+not replace it with `localhost`, because browser sessions validate exact
+origin.
 
-## 日常使用和持久化
+PostgreSQL is not published to the host; it is reachable only inside the
+private Compose network. The web port binds loopback only. Without SMTP
+configured, registration verification emails use the reference host's local
+log mode — use this only with synthetic test accounts and never expose logs or
+handle real users with it. TLS, public domains, email delivery, key rotation,
+production database privileges, and backups remain the deployer's
+responsibility.
+
+## Daily usage and persistence
 
 ```bash
 docker compose ps
@@ -35,15 +48,22 @@ docker compose down
 docker compose up -d --wait
 ```
 
-普通 `down` 保留命名卷：`postgres-data` 保存数据库，`signing-keys` 保存签名密钥。
-首次生成的数据库密码保存在本机忽略的 `.local/docker/db.env`，并由 Compose 注入容器；
-有 Docker 管理权限的人可以读取容器配置。请与卷一起妥善保管该文件，不要改写或提交。
-不要用 `down -v` 做日常停止，它会删除数据库和签名密钥。
-不要切换 Compose 项目名后期待读到同一批卷。
-应用启动时会解析 Compose 的数据库地址。如果单独更换了数据库容器，
-用 `docker compose restart idp` 刷新连接地址。
+A regular `down` keeps named volumes: `postgres-data` holds the database and
+`signing-keys` holds the signing key. The initially generated database password
+is stored in the git-ignored `.local/docker/db.env` and injected into
+containers by Compose; anyone with Docker administrative access can inspect
+container configuration. Keep that file alongside the volumes and do not
+overwrite or commit it.
 
-启动遇到问题可先检查 `docker compose logs db idp` 和
-`curl --fail http://127.0.0.1:9200/readyz`。第一次初始化中断可用**相同管理员**重试
-同一条命令；它不会覆盖已存在的签名密钥、重置密码或自动迁移旧 schema。
-如卷或签名密钥已丢失，应从备份恢复，而不是重新生成来覆盖已有环境。
+Do not use `down -v` for routine stops — it deletes both the database and the
+signing key. Do not change the Compose project name and expect to reuse the
+same volumes. The app resolves the Compose database address on startup; if you
+replace the database container separately, run `docker compose restart idp` to
+refresh the connection address.
+
+If startup fails, inspect `docker compose logs db idp` and
+`curl --fail http://127.0.0.1:9200/readyz`. If the first initialization is
+interrupted, re-run the same command with the **same administrator email**; it
+will not overwrite an existing signing key, reset passwords, or auto-migrate an
+older schema. If volumes or signing keys are lost, restore from backup rather
+than regenerating them over an existing environment.

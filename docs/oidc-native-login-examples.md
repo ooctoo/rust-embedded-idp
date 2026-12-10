@@ -1,19 +1,34 @@
-# 原生与桌面应用的登录回调登记
+# Native and Desktop Login Callback Registration Examples
 
-每个终端单独登记一个 `profile_public` 客户端，由平台核准一个渠道，绑定固定业务租户、宿主登录入口和签发方。应用使用系统浏览器打开托管登录，生成新的 PKCE S256、state 和 nonce，校验回调 state 后用同一 redirect_uri 和 verifier 换码。以下域名、身份与证书指纹均为合成示例。
+[English](oidc-native-login-examples.md) | [简体中文](oidc-native-login-examples.zh-CN.md)
 
-| 渠道 | 客户端 ID | 回调 | 平台核准的应用身份 |
+Register a separate `profile_public` client for each native or desktop target,
+approved by the platform for a channel bound to a fixed business tenant, host
+login entry, and issuer. Apps open hosted login in the system browser with a
+fresh PKCE S256 challenge, `state`, and `nonce`, verify `state` on callback,
+and exchange the code using the exact same `redirect_uri` and verifier. All
+domains, bundle IDs, and fingerprints below are synthetic examples.
+
+| Channel | Client ID | Callback | Platform-approved app identity |
 | --- | --- | --- | --- |
-| `ios_https` | reports-ios | `https://login.reports.example/oauth/callback` | `ABCD123456.org.example.reports` |
-| `android_https` | reports-android | `https://login.reports.example/oauth/callback` | `org.example.reports@000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` |
-| `native_private` | reports-private | `org.example.reports:/oauth/callback` | `org.example.reports` |
-| `desktop_loopback` | reports-desktop | `http://127.0.0.1/oauth/callback` | 留空 |
+| `ios_https` | `reports-ios` | `https://login.reports.example/oauth/callback` | `ABCD123456.org.example.reports` |
+| `android_https` | `reports-android` | `https://login.reports.example/oauth/callback` | `org.example.reports@000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` |
+| `native_private` | `reports-private` | `org.example.reports:/oauth/callback` | `org.example.reports` |
+| `desktop_loopback` | `reports-desktop` | `http://127.0.0.1/oauth/callback` | _(empty)_ |
 
-在平台「客户端」中登记表内的基础回调，开启 PKCE。进入业务租户的「登录渠道」，输入客户端 ID，选择表内渠道并核对生效回调。原生和桌面渠道的浏览器 Origin 列表均为空。租户治理管理员可以在已核准范围里撤销回调或停用客户端。
+Register the base callbacks with PKCE enabled under platform **Clients
+(`客户端管理`)**, then select the client ID and channel under the tenant's
+**Login profiles (`登录渠道`)**. Browser origins stay empty for native and
+desktop channels; tenant admins can revoke callbacks or disable the client
+within the platform-approved scope.
 
 ## iOS Universal Links
 
-在回调域名通过有效证书直接提供 `/.well-known/apple-app-site-association`。将签名应用的 Associated Domains entitlement 设置为 `applinks:login.reports.example`。示例使用的 Application Identifier Prefix 为 `ABCD123456`，实际值应从应用签名核对。[Apple Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+Serve `/.well-known/apple-app-site-association` directly over HTTPS on the
+callback domain and configure the Associated Domains entitlement with
+`applinks:login.reports.example`. Replace `ABCD123456` with your actual
+Application Identifier Prefix. See
+[Apple Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains).
 
 ```json
 {
@@ -28,7 +43,11 @@
 
 ## Android App Links
 
-在同域 `/.well-known/assetlinks.json` 提供以下声明。核对用户实际安装版本的签名证书。使用 Play App Signing 时，从 Play Console 取应用签名证书指纹。IDP 登记使用连续的十六进制字节，发布文件使用冒号分隔表示同一份 SHA-256 指纹。[Android 网站关联配置](https://developer.android.com/training/app-links/configure-assetlinks)
+Serve `/.well-known/assetlinks.json` on the same domain with the signing
+certificate SHA-256 fingerprint of the distributed build (from Play Console
+when using Play App Signing). The IdP registers continuous hex bytes while
+`assetlinks.json` uses colon-separated uppercase hex. See
+[Android App Links](https://developer.android.com/training/app-links/configure-assetlinks).
 
 ```json
 [{
@@ -41,7 +60,7 @@
 }]
 ```
 
-在负责登录回调的 Activity 中声明 HTTPS host 和精确路径。
+Declare the exact HTTPS host and path in the callback `Activity`:
 
 ```xml
 <intent-filter android:autoVerify="true">
@@ -53,10 +72,19 @@
 </intent-filter>
 ```
 
-## 私有 scheme 和桌面回环
+## Private-use URI schemes and desktop loopback
 
-私有 scheme 按应用控制的域名反写，例如 `org.example.reports`。在平台和操作系统中登记 `org.example.reports:/oauth/callback`，保留冒号后的单斜线。平台核准前应核对应用身份及域名控制权。私有 scheme 可能被其他应用声明，产品需要验证 PKCE 和本次登录的 state。
+Use a reverse-DNS scheme under your controlled domain (for example
+`org.example.reports:/oauth/callback`, keeping a single slash after the colon).
+Because other apps can claim a private scheme, always validate PKCE and
+`state`.
 
-桌面应用先在 `127.0.0.1` 绑定临时端口，再打开浏览器。例如平台登记不含端口的回调，应用本次传入 `http://127.0.0.1:49271/oauth/callback`，换码时原样提交。明确登记端口时只能使用该端口。IPv6 回环使用单独登记的 `http://[::1]/oauth/callback`。应用收到回调后关闭监听。
+Desktop apps bind an ephemeral port on `127.0.0.1` before opening the browser.
+When the platform registers a portless callback, send the exact bound URL
+(e.g. `http://127.0.0.1:49271/oauth/callback`) on both authorize and token
+exchange; when a fixed port is registered, only that port is accepted. Register
+`http://[::1]/oauth/callback` separately for IPv6 loopback, and close the local
+listener immediately after receiving the callback.
 
-正式产品单独在 iOS、Android、桌面真机和产品域名上验收。验证签名包唤起、返回原应用、取消和重放、未声明的路径、域名或错误签名。关联文件的系统缓存和实际数字签名需在目标环境核对。
+Production releases must perform end-to-end verification on real iOS, Android,
+and desktop devices against production domains and real signing certificates.
