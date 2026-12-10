@@ -291,7 +291,8 @@ class Runner:
             "start-owned-postgres",
             ["docker", "run", "--pull=never", "--detach", "--name", self.container,
              "--label", f"{OWNER_LABEL}={self.owner}",
-             "--publish", "127.0.0.1::5432", "--env-file", str(env_file), IMAGE],
+             "--publish", "127.0.0.1::5432", "--env-file", str(env_file),
+             IMAGE, "-c", "max_connections=300"],
             timeout=180,
         )
         if code != 0:
