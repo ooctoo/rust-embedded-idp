@@ -151,7 +151,7 @@ jobs:
       - name: Build tenant_v7 reference host from the V4 baseline
         timeout-minutes: 15
         run: |
-          git worktree add --detach "$RUNNER_TEMP/idp-tenant-v7" ec132cfd6abca50e7e281bb074ddf5c0dca2c09a
+          git worktree add --detach "$RUNNER_TEMP/idp-tenant-v7" 1bf7c498cb78cb65d44c0564fa03e2003d66fc8e
           mkdir -p "$RUNNER_TEMP/idp-tenant-v7/web/dist"
           cp -a web/dist/management web/dist/scan-code "$RUNNER_TEMP/idp-tenant-v7/web/dist/"
           CARGO_TARGET_DIR="$RUNNER_TEMP/idp-tenant-v7-target" cargo build \
