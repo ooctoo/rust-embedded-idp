@@ -3,7 +3,7 @@ use embedded_idp_core::access::{
     AccessAdminTransaction, ManagementClientPreparation, ManagementClientPreparationResult,
     ManagementClientPreparationStore,
 };
-use postgres::IsolationLevel;
+use tokio_postgres::IsolationLevel;
 
 impl PostgresStorageAdapter {
     /// Explicit optional additive migration. Online startup and P3 never run DDL.
@@ -11,7 +11,7 @@ impl PostgresStorageAdapter {
         &self,
         mode: TenancyMode,
     ) -> Result<(), StoreError> {
-        let mut connection = self.connect()?;
+        let mut connection = self.connect_for_setup()?;
         let mut tx = connection.transaction().map_err(access_db_error)?;
         let s = self.schema_name();
         validate_layout(&mut tx, s)?;
@@ -35,7 +35,7 @@ impl PostgresStorageAdapter {
         tx.commit().map_err(access_db_error)
     }
 }
-fn validate_audit_layout(tx: &mut impl GenericClient, s: &str) -> Result<(), StoreError> {
+fn validate_audit_layout(tx: &mut impl PgExecutor, s: &str) -> Result<(), StoreError> {
     // Hold a relation lock through commit: a concurrent ALTER/TRIGGER/RULE must
     // not change the audited write after its layout has been checked.
     let exists: bool = tx

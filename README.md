@@ -29,11 +29,19 @@
 
 ## 当前能力与限制
 
-当前两种租户模式默认均使用 `tenant_v6`，显式启用后量子设备证明需新建 `tenant_v7`；2.0.0 的历史基线为 `tenant_v3`。已接通注册与邮箱验证、登录与选租户、会话/refresh、OIDC、租户设备、角色与资源授权，以及租户/成员/角色/权限目录/设备/会话/客户端/审计管理。业务权限定义可按租户和业务标识创建、读取、修改、启停和归档，并与同租户同业务角色关联。React 管理后台接入真实 API；本地 `@embedded-idp/react` 主入口提供登录、租户选择和本人角色列表，`/admin` 子入口提供权限目录组件，React 19 由宿主提供。
+当前两种租户模式默认均使用 `tenant_v6`，显式启用后量子设备证明需新建 `tenant_v7`；2.0.0 的历史基线为 `tenant_v3`。已接通注册与邮箱验证、登录与选租户、会话/refresh、OIDC、租户设备、角色与资源授权，以及租户/成员/角色/权限目录/设备/会话/客户端/审计管理。业务权限定义可按租户和业务标识创建、读取、修改、启停和归档，并与同租户同业务角色关联。React 管理后台接入真实 API；本地 `@embedded-idp/react` 主入口提供登录、租户选择和本人角色列表，`/admin` 子入口提供权限目录、租户成员目录及显式启用的成员操作组件，React 19 由宿主提供。
 
 仓库提供[无租户嵌入宿主示例](examples/no-tenant-host/README.md)：另起 Axum 业务进程，复用 IdP 业务路由和 React 登录组件，并在宿主报告接口中检查 `report::read::<id>`。该示例的配置模板和启动命令均在 `examples/no-tenant-host` 内，不依赖根目录的开发环境脚本；[Enabled嵌入宿主示例](examples/tenant-host/README.md)现已提供Fixed/Choose、租户报告隔离、授权过滤列表和独立管理组件，并完成局部验证。`web/embedded/demo.html` 仍只使用模拟响应。设备自助已提供[A04-A本人列表、详情、解绑和回执恢复组件](docs/a04-a-integration.md)；[A04-B登记、宿主signer/admission接入与恢复组件](docs/a04-b-integration.md)也已完成局部实施。[A04-C双签轮换与结果核对组件](docs/a04-c-integration.md)已完成局部实施。[A04-D双向扫码、交付确认及恢复组件](docs/a04-d-integration.md)已完成局部实施。原生持钥接入及性能验收仍未完成；管理后台本地整体验收及未覆盖环境见[UI-F报告](docs/ui-f-implementation-result.md)。
 
-业务权限目录已按租户隔离；内置管理权限受保护。宿主可调用 Core 服务或选装 Axum 管理路由。独立管理应用提供完整页面；本地 `@embedded-idp/react/admin` 入口提供可嵌入的权限目录组件，尚未发布到 npm。组件使用独立的管理会话与管理 API，不使用业务登录令牌；接入方式见 [React 集成说明](docs/react-ui-integration-design.md)。
+业务权限目录已按租户隔离；内置管理权限受保护。宿主可调用 Core 服务或选装 Axum 管理路由。独立管理应用提供完整页面；本地 `@embedded-idp/react/admin` 入口提供可嵌入的权限目录及租户成员组件，可从本地 tarball 安装，尚未发布到 npm。组件使用独立的管理会话与管理 API，不使用业务登录令牌；接入方式见 [React 集成说明](docs/react-ui-integration-design.md)。
+
+## Docker 快速启动
+
+想先试用多租户管理后台？在仓库根目录运行
+`./scripts/docker_quickstart.sh admin@example.test`，按提示设置管理员密码，再打开
+[http://127.0.0.1:9200/](http://127.0.0.1:9200/)。
+仅需 Docker 和 Compose v2。从源码构建，默认仅监听本机。
+初始化、持久卷和重启方式见 [Docker 启动指南](docs/docker-quickstart.md)。
 
 ## 本地开发
 
@@ -92,6 +100,8 @@ unset ADMIN_PASSWORD
 例如租户 `t1` 创建 `report::read`，租户 `t2` 也可创建同名权限，两者的说明、状态和角色关联互不影响。`t1` 给用户分配 `report` 类型级范围，可覆盖该租户所有报告；分配实例范围 `r001`，只能覆盖 `t1` 中的 `r001`。宿主读取报告时先按 `(tenant_id, report_id)` 查找资源，再检查当前用户对该租户的 `report::read::r001` 授权。新增一份报告不需要新增权限定义。详细契约见[租户/角色/权限设计](docs/tenant-role-permission-design-v1.md)。
 
 ## 验证与文档
+
+- [多租户用户与权限管理接入验收](docs/multi-tenant-management-acceptance.md)：共享账号、租户隔离与后续部署门槛。
 
 - [剩余产品能力技术设计](docs/product-capability-completion-design.md) / [分阶段实施方案](docs/product-capability-completion-plan.md)（2026-10-25：覆盖既定接入缺口、设备自助与租户嵌入，以及安全/身份/运行软件的候选增强；A01、A02A、A02B-B1及配套A03已实施并完成局部验证，见各批实施记录；未做完整验收或部署；候选增强不自动纳入首版）
 
@@ -152,6 +162,9 @@ cargo test --workspace --locked
 - [React 管理与嵌入组件](docs/react-ui-integration-design.md)
 - [无租户嵌入宿主示例](examples/no-tenant-host/README.md)
 - [生产安全要求](docs/rust-embedded-idp-production-security-delivery-v2.md)
+- [注册邮件 v1 契约与身份底座](docs/registration-email-v1-foundation.md)（D0/I1 历史记录；后续见 runtime 与存储验收）
+- [旧 adapter 物理截止与 worker 生命周期](docs/storage-adapter-worker-lifecycle-2026-10-23.md)（统一容量、析构、共享关停截止和验收边界）
+- [注册存储物理截止与验收边界](docs/registration-email-physical-deadline-2026-10-23.md)（新注册 profile 的数据库 driver 截止；其他同步 adapter 与完整 I4/I5 仍未放行）
 - [通用扫码授权设备登录设计](docs/device-scan-login-design-v1.md)（双向扫码、宿主准入、Pending 交付恢复、ACK 与原操作终止）
 - [扫码授权设备登录升级手册](docs/device-scan-login-upgrade.md)
 - [扫码授权设备登录验证记录](docs/device-scan-login-validation.md)
