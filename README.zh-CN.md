@@ -33,7 +33,7 @@
 从已发布版本启动 **Docker 管理后台**：
 
 ```sh
-git clone --branch v4.0.0 https://github.com/ooctoo/rust-embedded-idp.git
+git clone --branch v4.0.1 https://github.com/ooctoo/rust-embedded-idp.git
 cd rust-embedded-idp
 ./scripts/docker_quickstart.sh admin@example.test
 ```

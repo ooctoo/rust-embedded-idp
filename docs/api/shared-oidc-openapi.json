@@ -3,7 +3,7 @@
   "info": {
     "title": "Shared v2 business OIDC contract",
     "description": "Host-shared OIDC surface, conditionally mounted when at least one v2 business entry enables OIDC. Does not include /auth/logout.",
-    "version": "4.0.0"
+    "version": "4.0.1"
   },
   "servers": [
     {

@@ -1,6 +1,6 @@
 {
   "name": "@embedded-idp/redirect",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "OIDC authorization code + PKCE redirect client for rust-embedded-idp hosted login (SPA and BFF server helpers)",
   "license": "MIT",
   "repository": {

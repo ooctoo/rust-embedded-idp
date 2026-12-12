@@ -610,7 +610,7 @@ pub fn document() -> Value {
 
     json!({
         "openapi":"3.1.0",
-        "info":{"title":"Embedded IDP V4 personal identity and tenant governance","version":"4.0.0"},
+        "info":{"title":"Embedded IDP V4 personal identity and tenant governance","version":env!("CARGO_PKG_VERSION")},
         "servers":[{"url":"/"}],
         "components":{"schemas":all_schemas,"securitySchemes":{"PersonalCookie":{"type":"apiKey","in":"cookie","name":"HOST_CONFIGURED_PERSONAL_COOKIE"},"Bearer":{"type":"http","scheme":"bearer"}}},
         "paths":all_paths

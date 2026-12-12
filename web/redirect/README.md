@@ -71,7 +71,7 @@ export function finish(
 3. Keep tokens on the server and issue your own product session cookie.
    Never send the client secret, transaction or token response to the browser.
 
-See the [SPA and BFF implementation](https://github.com/ooctoo/rust-embedded-idp/tree/v4.0.0/examples/hosted-login-product)
-and [local walkthrough](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.0/docs/v4-local-experience.md).
+See the [SPA and BFF implementation](https://github.com/ooctoo/rust-embedded-idp/tree/v4.0.1/examples/hosted-login-product)
+and [local walkthrough](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.1/docs/v4-local-experience.md).
 
-[MIT license](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.0/LICENSE)
+[MIT license](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.1/LICENSE)

@@ -15,7 +15,7 @@ services:
     restart: unless-stopped
 
   idp:
-    image: ${IDP_DOCKER_IMAGE:-ghcr.io/ooctoo/rust-embedded-idp:4.0.0}
+    image: ${IDP_DOCKER_IMAGE:-ghcr.io/ooctoo/rust-embedded-idp:4.0.1}
     build: .
     env_file: ./.local/docker/db.env
     environment:
