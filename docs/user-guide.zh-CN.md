@@ -1,4 +1,4 @@
-# 用户手册（v4.0.0）
+# 用户手册（v4.0.1）
 
 本手册介绍如何将 `rust-embedded-idp` 作为库嵌入 Rust 宿主、如何运行参考宿主进行开发、如何让独立或非 Rust 产品后端接入联合鉴权，以及如何集成 React 组件。建议先阅读 [README.zh-CN.md](../README.zh-CN.md)。
 
@@ -196,10 +196,10 @@ Rust crate 可通过 Git 或本地路径引入。在本工作区之外的 Axum �
 ```toml
 [dependencies]
 axum = "0.7"
-embedded-idp-core = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
-embedded-idp-axum = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
-embedded-idp-security = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
-embedded-idp-storage-postgres = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-core = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
+embedded-idp-axum = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
+embedded-idp-security = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
+embedded-idp-storage-postgres = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
 ```
 
 在新项目中先运行 `cargo generate-lockfile`，再运行 `cargo check --locked`。包含运行时和报告路由的完整宿主依赖见[示例清单](../examples/no-tenant-host/Cargo.toml)。

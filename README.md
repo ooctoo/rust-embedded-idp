@@ -34,7 +34,7 @@ The management console is currently in Chinese. Embedded React components suppor
 To start the **Docker console** from the released source:
 
 ```sh
-git clone --branch v4.0.0 https://github.com/ooctoo/rust-embedded-idp.git
+git clone --branch v4.0.1 https://github.com/ooctoo/rust-embedded-idp.git
 cd rust-embedded-idp
 ./scripts/docker_quickstart.sh admin@example.test
 ```

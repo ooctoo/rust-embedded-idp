@@ -1,4 +1,4 @@
-# User Guide (v4.0.0)
+# User Guide (v4.0.1)
 
 This guide covers using `rust-embedded-idp` as an embedded Rust library,
 running the reference host for local development, integrating cross-language
@@ -249,10 +249,10 @@ Keep all IdP crates on the same release tag and commit the application's
 ```toml
 [dependencies]
 axum = "0.7"
-embedded-idp-core = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
-embedded-idp-axum = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
-embedded-idp-security = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
-embedded-idp-storage-postgres = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-core = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
+embedded-idp-axum = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
+embedded-idp-security = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
+embedded-idp-storage-postgres = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.1" }
 ```
 
 In a new project, run `cargo generate-lockfile` and then `cargo check --locked`.

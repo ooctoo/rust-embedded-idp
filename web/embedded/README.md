@@ -11,7 +11,7 @@ pnpm add @embedded-idp/react
 ## Sign in on your own page
 
 This browser example uses the same-origin entry at `/choose` in the
-[multi-tenant host](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.0/examples/tenant-host/README.md).
+[multi-tenant host](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.1/examples/tenant-host/README.md).
 Replace it with the prefix where your host mounts business authentication and
 browser session routes. Keep one client per entry across renders.
 
@@ -61,6 +61,6 @@ client separately before displaying member data. The server checks management
 permissions on each request. The admin entry also exports
 `TenantMemberActions` and `PermissionDirectory`.
 
-[React integration guide](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.0/docs/react-ui-integration-design.md)
-· [Independent package consumer](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.0/examples/react-package-host/consumer.tsx)
-· [MIT license](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.0/LICENSE)
+[React integration guide](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.1/docs/react-ui-integration-design.md)
+· [Independent package consumer](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.1/examples/react-package-host/consumer.tsx)
+· [MIT license](https://github.com/ooctoo/rust-embedded-idp/blob/v4.0.1/LICENSE)

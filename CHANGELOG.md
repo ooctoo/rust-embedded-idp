@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.0.1 — 2026-12-12
+
+### Getting started and contributing
+
+- Added English and Chinese [product tours](docs/product-tour.md), [documentation](docs/README.md), [example guides](examples/README.md) and a [roadmap](ROADMAP.md). The React and redirect package READMEs now include integration examples. [#35](https://github.com/ooctoo/rust-embedded-idp/pull/35)
+- Clarified which database layout to use for the Docker quickstart and the V4 walkthrough, and which [upgrade paths](docs/compatibility.md) are supported. Upgrading from 4.0.0 requires no database migration or HTTP client changes. [#35](https://github.com/ooctoo/rust-embedded-idp/pull/35)
+- Added issue forms, a pull request template, a code of conduct and guidance on [support](SUPPORT.md), [contributing](CONTRIBUTING.md) and [private vulnerability reporting](SECURITY.md). [#35](https://github.com/ooctoo/rust-embedded-idp/pull/35)
+
+### Builds and distribution
+
+- CI runs independent checks in parallel and reports integration timings. Development builds optimize selected cryptographic dependencies, and Docker builds cache dependencies. [#33](https://github.com/ooctoo/rust-embedded-idp/pull/33)
+- The reference host image now builds on native Linux amd64 and arm64 runners. The release workflow checks both architectures before publishing the manifest. Maintainers can rebuild a published version without moving floating image tags. [#33](https://github.com/ooctoo/rust-embedded-idp/pull/33)
+
 ## 4.0.0 — 2026-12-10
 
 ### Platform accounts, tenant governance & hosted login (`tenant_v8`)
