@@ -2,18 +2,36 @@
 
 [English](v4-local-experience.md) | [简体中文](v4-local-experience.zh-CN.md)
 
-Run the following commands from the repository root. Requirements: a local
-PostgreSQL 18 container named `pg` with a published host port, Docker,
-OpenSSL, Python, Rust, Node.js 22, and pnpm 10.30.1. The script provisions an
-isolated database and login role inside `pg`, and starts a local Mailpit
-container for email verification.
+This walkthrough uses [`tenant_v8`](compatibility.md) in a temporary database.
+It leaves [Docker quickstart](docker-quickstart.md) volumes untouched.
+
+Use Docker, OpenSSL, Python 3, Rust, Node.js 22 and pnpm 10.30.1. Provide a
+local PostgreSQL 18 **test** container with port 5432 published to the host.
+The script runs `psql` inside the container as its configured administrator
+to create a temporary database and login role. It starts Mailpit for email
+verification. Run from the repository root, replacing `pg` with the name of
+your test container if needed.
+
+If you don't have a test container, start a disposable one with a random
+loopback port. Use the same shell throughout. The commands below use
+`demo_pg` when set and otherwise default to `pg`. Repeat the readiness check
+until it prints `accepting connections`. After the script exits, run
+`docker stop "$demo_pg"` to remove this container and its temporary data.
+
+```sh
+demo_pg=$(POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run --rm -d \
+  -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:18.6-bookworm)
+docker exec "$demo_pg" pg_isready -U postgres -h 127.0.0.1
+```
+
+## Start the experience
 
 ```sh
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
 cargo build --locked -p embedded-idp-app
 docker pull axllent/mailpit:v1.27.8
-python3 -B scripts/run_v4_experience.py --pg-container pg
+python3 -B scripts/run_v4_experience.py --pg-container "${demo_pg:-pg}"
 ```
 
 When ready, the terminal prints the local URLs for each entry point. Two
@@ -28,7 +46,7 @@ database, Mailpit, and services.
 | `personal` (Personal portal) | Register with a new email, open the verification message in `inbox`, and complete verification. First sign-in shows an empty tenant list. After creating a tenant, sign in to the tenant console with the same account. |
 | `management` (Tenant console) | Sign in as the new tenant owner; under **Tenant governance (`租户治理`)**, configure signup channels, email rules, and tenant username rules, and generate an invite link. Join from a separate browser window with another account. Back in the console, search the new member, appoint an admin, or transfer ownership. |
 | `platform` (Platform console) | Sign in with the platform admin to create tenants, manage account security, and handle tenant ownership recovery. Inspect governance state and settings in tenant context. |
-| `product` (Report product) | Sign in with `reports-owner@example.test` using both browser SPA and server BFF flows. Both collect credentials on the IdP hosted page; server login can read `sample-report` and `other-report` once authorized. |
+| `product` (Report product) | Sign in with `reports-owner@example.test` using both browser SPA and server BFF flows. Both collect credentials on the IdP hosted page; use server login to [test a grant and revocation](#verifying-report-authorization-and-revocation) on `sample-report` while `other-report` stays denied. |
 
 ## Trying legacy-tenant first-owner claim
 
@@ -39,7 +57,7 @@ initializer in the same Cargo target directory as `embedded-idp-app`, then pass
 
 ```sh
 cargo build --locked -p embedded-idp-storage-postgres --example bootstrap_local_postgres
-python3 -B scripts/run_v4_experience.py --pg-container pg --legacy-example
+python3 -B scripts/run_v4_experience.py --pg-container "${demo_pg:-pg}" --legacy-example
 ```
 
 This mode initializes the isolated database at `tenant_v7`, creates a
@@ -119,7 +137,7 @@ see [`examples/http-report-product/README.md`](../examples/http-report-product/R
 ```sh
 pnpm --dir scripts/n2-ci install --frozen-lockfile
 pnpm --dir scripts/n2-ci exec playwright install --no-shell chromium
-python3 -B scripts/run_v4_experience.py --pg-container pg \
+python3 -B scripts/run_v4_experience.py --pg-container "${demo_pg:-pg}" \
   --browser-check scripts/n2-ci/node_modules/playwright/index.mjs --result /tmp/idp-v4-browser.json
 ```
 

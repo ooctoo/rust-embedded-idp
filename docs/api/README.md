@@ -2,11 +2,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-The HTTP contract suite is generated from typed `utoipa` projections in
-[`crates/embedded-idp-axum/src/openapi.rs`](../../crates/embedded-idp-axum/src/openapi.rs)
-without adding Serde, `ToSchema`, or documentation dependencies to
-`embedded-idp-core`. Default production features do not pull in `utoipa`; the
-`openapi` feature is opt-in.
+The Axum adapter exports six OpenAPI documents through its opt-in
+[`openapi` feature](../../crates/embedded-idp-axum/src/openapi.rs).
+The login profile document is maintained separately. Both use OpenAPI
+3.1 and leave the Core crate independent of HTTP documentation tooling.
 
 ## Modular OpenAPI 3.1 artifacts
 
@@ -18,7 +17,7 @@ without adding Serde, `ToSchema`, or documentation dependencies to
 | [`scan-openapi.json`](scan-openapi.json) | Two-way scan login (18 POST JSON operations: 8 browser, 10 device; bound by `EMBEDDED-IDP-DEVICE-SCAN-V2` + `scan-context-sha256`) | Yes |
 | [`integration-decisions-openapi.json`](integration-decisions-openapi.json) | Cross-language backend authorization (`POST /integration/v1/decisions`, `POST /integration/v1/userinfo`, `POST /integration/v2/userinfo`) and `/admin/integration/services` lifecycle | Yes |
 | [`personal-governance-openapi.json`](personal-governance-openapi.json) | V4 personal portal accounts, zero-tenant sessions, self-service tenant creation, invite links, and tenant governance | Yes |
-| [`oidc-login-profiles-openapi.json`](oidc-login-profiles-openapi.json) | Platform-approved OIDC login channels, tenant callback narrowing, and hosted login (`GET /auth/hosted/authorize`) | Contract artifact |
+| [`oidc-login-profiles-openapi.json`](oidc-login-profiles-openapi.json) | Platform-approved OIDC login channels, tenant callback narrowing, and hosted login (`GET /auth/hosted/authorize`) | No · [contract test](../../crates/embedded-idp-axum/tests/openapi_contract/oidc_login_profiles.rs) |
 
 Additional contract references:
 - Full HTTP route inventory: [`route-inventory.md`](route-inventory.md) (Chinese)
@@ -60,7 +59,7 @@ cargo run --locked -p embedded-idp-axum --features openapi --example export_pers
 bash scripts/check_api_contracts.sh
 ```
 
-`scripts/check_api_contracts.sh` regenerates all six OpenAPI specs, diffs them
+`scripts/check_api_contracts.sh` regenerates the six exported OpenAPI specs, diffs them
 against the checked-in artifacts, runs the `openapi_contract` test suite, and
 checks `examples/tenant-host/api-contract.json` for drift.
 

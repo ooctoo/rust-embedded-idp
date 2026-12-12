@@ -1,12 +1,56 @@
 # Contributing
 
+Documentation fixes, examples, tests and code changes are welcome. Please
+follow the [code of conduct](CODE_OF_CONDUCT.md). For help using the project,
+see [Getting help](SUPPORT.md). Send suspected vulnerabilities through the
+[private reporting process](SECURITY.md) before sharing any details publicly.
+
+## Choose a change
+
+- Browse [open issues](https://github.com/ooctoo/rust-embedded-idp/issues)
+  or look for the [good first issue](https://github.com/ooctoo/rust-embedded-idp/labels/good%20first%20issue)
+  label. Comment on an existing issue to coordinate work.
+- For a small correction, you can open a pull request directly. For a bug
+  or feature proposal, [open an issue](https://github.com/ooctoo/rust-embedded-idp/issues/new/choose)
+  with a concrete example. Discuss changes to public APIs, data models or
+  trust boundaries early so reviewers can check the design with you.
+- Fork the repository, create a branch from `main` and keep each pull
+  request focused on one outcome. The [crate map](README.md#crates) and
+  [API contract index](docs/api/README.md) can help locate the relevant code.
+
+## Check your change
+
+Choose checks that cover the behavior you changed. For documentation alone,
+review the rendered Markdown, follow changed links and check the commands
+or examples you edited. This does not require a full development setup.
+
+| Change | Suggested checks |
+| --- | --- |
+| Rust code | Run `cargo fmt --all -- --check` and test the affected crate, e.g. `cargo test --locked -p embedded-idp-core`. |
+| Web UI or SDK | Run `pnpm --dir web test` and `pnpm --dir web build`. For embedded components, also run `pnpm --dir web test:embedded-bundle`. |
+| HTTP contracts | Run `bash scripts/check_api_contracts.sh` and the affected handler tests. Explain compatibility changes. |
+| Storage or schema | Use a disposable PostgreSQL instance for [integration checks](#ci-quality-lanes). Check the relevant initialization or upgrade path. |
+| Authentication or authorization | Cover allowed and denied requests, including cross-tenant isolation and revocation where relevant. Use synthetic identities. |
+
+## Submit a pull request
+
+Open a pull request against `main`. Explain the problem and solution, link
+related issues, and list the checks you ran and any gaps. Describe changes
+to public behavior, security or upgrades, and update the corresponding
+guides. For UI changes, include screenshots with synthetic data.
+
+Review the diff for accidental credentials, personal data, private logs and
+generated build output. During review, respond to feedback and rerun affected
+checks after changes. See the [CI workflow](.github/workflows/ci.yml) for
+the checks run on pull requests.
+
 ## Prerequisites
 
 - Stable Rust toolchain
 - Node.js 22
 - pnpm 10.30.1
 
-Install web dependencies with:
+Install the Web dependencies from the repository root.
 
 ```bash
 pnpm --dir web install --frozen-lockfile
@@ -19,9 +63,9 @@ untracked and restrict them to owner-only permissions.
 
 ## Build and Test
 
-Build the web application before building the Rust application. `web/dist` is
-embedded into the application at compile time and is intentionally not
-committed.
+The reference host embeds the management and scan-code bundles from
+`web/dist` at compile time. Build them before compiling `embedded-idp-app`
+if either bundle is missing or stale. Keep generated bundles untracked.
 
 ```bash
 pnpm --dir web test
@@ -36,8 +80,10 @@ The build also produces the independent account-based management entry at
 source at `127.0.0.1:4179`; the serving host must provide the independent
 management authentication API at the same-origin `/api` prefix.
 
-Initialize a local mode with `./scripts/dev_env.sh disabled init`, then prepare
-its database and administrator before starting:
+To run the reference host locally, initialize a mode with
+`./scripts/dev_env.sh disabled init`. Set `EMBEDDED_IDP_APP_PG_URI` in the
+shared `.env` to a local development database and check the schema in
+`.env.disabled`. Then prepare the key, database and administrator.
 
 ```bash
 ./scripts/dev_env.sh disabled key-init
@@ -76,9 +122,13 @@ development database configuration.
 
 ## CI quality lanes
 
-Ordinary CI runs build/static checks and unit tests in `check` alongside independent
-`integration` and `e2e` jobs on Ubuntu 24.04 x64. The latter use disposable
-PostgreSQL 18.6 and synthetic identities; no development `.env` is loaded.
+CI builds the project and runs static checks and unit tests in `check`. It exercises the Docker
+quick start in `docker-quickstart`, and checks native post-quantum signatures
+in `native-pqc`. The `integration` and `e2e` jobs on Ubuntu 24.04 x64 use
+disposable PostgreSQL 18.6 and synthetic identities without a development
+`.env`. CI also runs the [multi-tenant browser checks](docs/multi-tenant-management-acceptance.md),
+the [V4 experience](docs/v4-local-experience.md) and the [HTTP report
+product tests](examples/http-report-product/README.md).
 The legacy N2 workflow and its exhaustive UI orchestration have been retired.
 Selected unique regression contracts are represented in the six critical E2E
 groups; full page and configuration-matrix coverage is no longer a recurring
@@ -152,10 +202,9 @@ inspection before resuming.
 
 ## Scope and Crate Boundaries
 
-Keep changes within the owning crate and preserve the existing boundaries:
-`embedded-idp-core` contains domain contracts and services;
-`embedded-idp-email` provides email delivery; `embedded-idp-axum` provides the
-HTTP adapter; `embedded-idp-storage-postgres` provides the Postgres storage
-adapter; and `embedded-idp-app` composes the standalone application. Do not
-move domain behavior into transport or storage adapters, and keep cross-crate
-changes deliberate and narrowly scoped.
+Keep domain rules in `embedded-idp-core`, HTTP handling in
+`embedded-idp-axum` and SQL in `embedded-idp-storage-postgres`.
+`embedded-idp-security` provides cryptographic adapters and
+`embedded-idp-email` defines email delivery contracts. The reference host
+`embedded-idp-app` assembles those components. Explain any changes that
+span these boundaries.

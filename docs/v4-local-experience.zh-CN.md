@@ -2,14 +2,26 @@
 
 [English](v4-local-experience.md) | [简体中文](v4-local-experience.zh-CN.md)
 
-在仓库根目录运行以下命令。需要已发布本机端口的 PostgreSQL 18 容器 `pg`、Docker、OpenSSL、Python、Rust、Node 和 pnpm。脚本在现有容器中申请独立数据库和登录角色，为邮箱验证启动本机 Mailpit。
+本次体验在临时数据库中使用 [`tenant_v8`](compatibility.zh-CN.md)，不会改动 [Docker 快速启动](docker-quickstart.zh-CN.md)使用的数据卷。
+
+准备 Docker、OpenSSL、Python 3、Rust、Node.js 22、pnpm 10.30.1 和已将 5432 端口映射到宿主机的本机 PostgreSQL 18 **测试容器**。脚本在容器内以该容器配置的管理员身份运行 `psql`，创建临时数据库和登录角色，并启动 Mailpit 用于邮箱验证。请在仓库根目录运行以下命令，按需将 `pg` 换成实际测试容器名。
+
+没有测试容器时，可以启动一个只监听本机随机端口的临时容器。在同一终端操作，下文命令优先使用 `demo_pg` 指向的容器，未设置时使用 `pg`。重复执行第二条命令，看到 `accepting connections` 后再启动体验。体验脚本退出后运行 `docker stop "$demo_pg"`，即可删除本次临时容器及其数据。
+
+```sh
+demo_pg=$(POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run --rm -d \
+  -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:18.6-bookworm)
+docker exec "$demo_pg" pg_isready -U postgres -h 127.0.0.1
+```
+
+## 启动体验
 
 ```sh
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
 cargo build --locked -p embedded-idp-app
 docker pull axllent/mailpit:v1.27.8
-python3 -B scripts/run_v4_experience.py --pg-container pg
+python3 -B scripts/run_v4_experience.py --pg-container "${demo_pg:-pg}"
 ```
 
 启动完成后，终端输出各入口的本机地址。两个预置账号为 `admin@example.test` 和 `reports-owner@example.test`，密码保存在输出的 `password_file` 中。示例产品使用临时的本机 HTTPS 证书。按 Ctrl+C 结束本次体验，脚本会回收本次的数据库、邮件和服务。
@@ -19,7 +31,7 @@ python3 -B scripts/run_v4_experience.py --pg-container pg
 | `personal` 个人门户 | 用新邮箱注册，在 `inbox` 打开邮件并完成验证。首次登录时租户列表为空。创建租户后可用同一账号进入租户管理台。 |
 | `management` 租户管理台 | 使用新租户 owner 登录，在「租户治理」调整注册入口、邮箱规则和租户用户名要求，生成邀请。在独立浏览器窗口用另一账号加入。返回管理台，搜索新成员，任命管理员或转移所有权。 |
 | `platform` 平台管理台 | 用平台账号创建租户、管理账号安全、处置租户所有权。在租户上下文查看治理状态及配置。 |
-| `product` 报告示例 | 用 `reports-owner@example.test` 分别体验浏览器和服务端登录。两种方式均在 IDP 页面输入密码；服务端登录后可读取 `sample-report` 和 `other-report`。 |
+| `product` 报告示例 | 用 `reports-owner@example.test` 分别体验浏览器和服务端登录。两种方式均在 IDP 页面输入密码；使用服务端登录[验证授权和撤权](#验证一份报告的授权和撤权)，只授予 `sample-report` 读取权限，`other-report` 应始终拒绝。 |
 
 ### 体验存量租户指定首任所有者
 
@@ -27,7 +39,7 @@ python3 -B scripts/run_v4_experience.py --pg-container pg
 
 ```sh
 cargo build --locked -p embedded-idp-storage-postgres --example bootstrap_local_postgres
-python3 -B scripts/run_v4_experience.py --pg-container pg --legacy-example
+python3 -B scripts/run_v4_experience.py --pg-container "${demo_pg:-pg}" --legacy-example
 ```
 
 此模式在本次隔离数据库中先用 tenant_v7 初始化平台，并通过平台管理 API 创建 `legacy-claim` 租户及其管理员；随后执行正式 v4 schema 升级。启动前会核对该租户迁移为 `legacy_unclaimed` 且没有 owner。没有禁用触发器或直接改写治理状态。原有 `reports` 报告示例仍会照常建立。
@@ -61,7 +73,7 @@ python3 -B scripts/run_v4_experience.py --pg-container pg --legacy-example
 ```sh
 pnpm --dir scripts/n2-ci install --frozen-lockfile
 pnpm --dir scripts/n2-ci exec playwright install --no-shell chromium
-python3 -B scripts/run_v4_experience.py --pg-container pg \
+python3 -B scripts/run_v4_experience.py --pg-container "${demo_pg:-pg}" \
   --browser-check scripts/n2-ci/node_modules/playwright/index.mjs --result /tmp/idp-v4-browser.json
 ```
 

@@ -5,7 +5,7 @@
 > 业务客户端的 2.0 契约见[租户内业务标识与业务管理员设计](business-domain-authorization-design-v1.md)：租户内业务筛选、`business_admin`、业务级分配和游标隔离。
 > 浏览器 Cookie 接入的新增契约见[浏览器会话设计](browser-session-design.md)。原显式令牌与设备证明接口继续适用；不支持跨标签页同时使用不同业务租户。
 
-Web 工程有两个交付面：参考服务使用的独立管理后台，以及宿主可本地导入的 `@embedded-idp/react` 组件包。源码和构建产物在同一工程，均未发布到 npm。当前设备扫码登录 UI 与客户端约束见[通用扫码登录设计](device-scan-login-design-v1.md)。
+参考宿主内嵌独立管理后台。其他 React 应用可用 `pnpm add @embedded-idp/react` 从 npm 安装组件包，主入口和管理入口共用同一个包。当前设备扫码登录 UI 与客户端约束见[通用扫码登录设计](device-scan-login-design-v1.md)。
 
 | 入口 | 内容 | 主要依赖 |
 | --- | --- | --- |
@@ -27,13 +27,13 @@ Disabled 模式固定域 `0`，不展示租户管理或切换。Enabled 模式�
 
 `pnpm --dir web build` 生成管理应用 `web/dist/management`、业务组件 `web/embedded/dist/embedded-idp.*` 和管理组件 `web/embedded/dist/admin.*`。Rust 参考服务编译时嵌入管理应用；先构建 Web，再编译 Rust。`pnpm --dir web dev` 在 `127.0.0.1:4179` 预览管理源码，需要同源管理 API；真实本地体验使用[参考服务的两种模式](standalone-app-v1.md)。`web/embedded/demo.html` 仅用模拟响应验证组件交互；[无租户嵌入宿主](../examples/no-tenant-host/README.zh-CN.md)的页面源码和构建配置位于示例目录，通过 `./examples/no-tenant-host/run.sh build-web` 构建。
 
-宿主完成本地包构建/安装后导入业务组件：
+宿主安装组件包后，向客户端传入业务路由前缀。[无租户示例](../examples/no-tenant-host/README.zh-CN.md)的接口位于 `/auth/...`，传入 `/`。如果宿主挂载在 `/api/auth/...`，则传入 `/api`。
 
 ```tsx
 import { EmbeddedAuth, EmbeddedIdentityClient } from "@embedded-idp/react";
 import "@embedded-idp/react/style.css";
 
-const identity = new EmbeddedIdentityClient("/api");
+const identity = new EmbeddedIdentityClient("/");
 export function Login() { return <EmbeddedAuth client={identity} language="zh-CN" />; }
 ```
 

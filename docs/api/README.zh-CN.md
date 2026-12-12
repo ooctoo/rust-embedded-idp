@@ -1,10 +1,23 @@
-# A03 普通业务接口合同与 API 合同索引
+# API 契约索引（OpenAPI 3.1）
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-修订4第二批（核查日期 2026-10-25）。合同是 **OpenAPI 3.1.0**，直接使用 utoipa 的实际序列化版本，没有改写版本字符串。
+Axum 适配器通过可选的 [`openapi` 特性](../../crates/embedded-idp-axum/src/openapi.rs)导出六份 OpenAPI 文档，登录渠道文档单独维护。Core 无需依赖 HTTP 文档工具。
 
-- 唯一合同源：[openapi.rs](../../crates/embedded-idp-axum/src/openapi.rs)。HTTP本地投影使用ToSchema；操作/条件及安全组合显式维护，再交给utoipa的类型化Paths/OpenApi序列化。没有给Core增加Serde/ToSchema或文档依赖。
+| 文档 | 覆盖范围 | `check_api_contracts.sh` 重新生成 |
+| --- | --- | --- |
+| [普通业务入口](business-openapi.json) | 登录、会话、账号安全及可选的密码恢复 | 是 |
+| [共享 OIDC](shared-oidc-openapi.json) | 授权码、令牌、用户信息、内省、撤销、发现与 JWKS | 是 |
+| [设备入口](device-openapi.json) | 设备认证、密钥及绑定管理 | 是 |
+| [双向扫码登录](scan-openapi.json) | 浏览器端及设备端的扫码登录流程 | 是 |
+| [联合鉴权](integration-decisions-openapi.json) | 业务授权、用户信息查询和服务凭证管理 | 是 |
+| [个人账号与租户治理](personal-governance-openapi.json) | 个人门户、零租户会话、自助建租户、邀请及治理 | 是 |
+| [登录渠道](oidc-login-profiles-openapi.json) | 平台核准、租户回调收窄及托管登录 | 否 · [契约测试](../../crates/embedded-idp-axum/tests/openapi_contract/oidc_login_profiles.rs) |
+
+其他参考资料包括 [HTTP 路由清单](route-inventory.md)、[租户宿主报告接口](../../examples/tenant-host/api-contract.json)及[原生与桌面客户端回调示例](../oidc-native-login-examples.zh-CN.md)。
+
+## 接口细节与验证范围
+
 - 制品：[business-openapi.json](business-openapi.json)。包含27项既有普通业务/安全操作及6项可选密码恢复操作；profile按宿主配置过滤，不是历史API schema全集。
 - `business_profile(mount_prefix, choose, browser, registration, cookie_name)` 保持既有默认行为，恢复操作默认排除；`business_profile_with_recovery(..., account_security, recovery_email, cookie_name)` 仅在两项开关都为true时加入恢复路径，browser三项还要求browser启用。server URL表示外层prefix，Cookie占位名由profile替换。
 - 浏览器凭证、Origin和固定请求头为联合约束；公开登录仍须Origin+固定头。正常模式缺Cookie退出是幂等204；development_login模式即使缺Cookie也要求expected_session。Confidential client退出为Basic或form认证，不能把secret放query。token入口refresh只接受普通会话，不提供设备proof降级。
@@ -32,6 +45,8 @@ cargo test --locked -p embedded-idp-axum --features openapi browser_session::tes
 
 ## OSS-05 / G0 决策和证据
 
+以下为 2026-10-25 的工具选型记录，反映当时的依赖和核查结果。
+
 选用发布包 [utoipa 5.4.0](https://docs.rs/crate/utoipa/5.4.0/source/Cargo.toml.orig)，发布于2025-06-16，固定`=5.4.0`、optional、default-features=false，只启用macros。锁定的宏依赖为[utoipa-gen 5.5.0](https://docs.rs/crate/utoipa-gen/5.5.0/source/Cargo.toml.orig)（发布于2026-05-04）。不引入utoipa-axum，不升级Axum 0.7，无git浮动依赖。Cargo.lock校验和：
 
 | 发布包 | crates.io SHA256 |
@@ -43,7 +58,7 @@ cargo test --locked -p embedded-idp-axum --features openapi browser_session::tes
 
 本项目选择MIT许可分支用于该文档工具的分发；[MIT许可文本](licenses/utoipa-MIT.txt)与两包的实际文本一致（Copyright © 2021）。分发包含这两包代码/工具二进制时须保留版权与许可文本；纯生成JSON不会嵌入上游实现，但随仓库保留本notice。生产默认feature不引入utoipa；启用openapi的宿主二进制属于另一分发配置，应保留notice。核查[上游Security页](https://github.com/juhaku/utoipa/security)未列出已发布安全公告（网页查询结果，不是完整依赖数据库证明）。本批未执行漏洞公告数据库审计，G0这里只证明版本、构建/API、feature与许可适配，不宣称无已知漏洞。
 
-剩余范围：当前tenant设备认证与设备自助共14项操作已有独立schema合同；历史管理、legacy设备/扫码及其余OIDC接口仍以路由清单为主，未逐项补齐schema。新 v2 共享 OIDC 七项操作有独立schema合同。完整验收、生产部署、多平台 SDK 生成均未执行。
+这份 G0 记录仅对应当时的工具选型与检查。当前可用契约见文首索引，未覆盖的管理接口和历史路由请查阅[路由清单](route-inventory.md)。
 
 ## A05 示例合同
 
@@ -56,9 +71,9 @@ S01-B启用宿主准入层时附加的429/503及有界body错误见[宿主准入
 - [账号安全加密端口](account-security-crypto-contract.md)：版本化密钥、收据与恢复用途、存储元数据和错误边界；无新增HTTP路由。
 - [安全运行时存储扩展](security-runtime-contract.md)：成功收据、恢复预算/flow及加密outbox的显式迁移和布局检查；无新增HTTP路由。
 - [本人会话撤销合同](self-session-revocation-contract.md)：本人范围、关联凭据退役、持久收据与结果未知；包含显式配置启用的独立HTTP挂载。
-- [本人改密Core/PG合同](self-password-change-contract.md)：锁外KDF、凭据版本CAS、全域退役与独立结果收据；S03-A5接入可选HTTP，Web尚待实施。
-- [密码恢复开始合同](recovery-start-contract.md)：统一匿名形状、限额、代次取消及事务加密outbox；S03-B1仅Core/PG，未挂载HTTP或发送邮件。
-- [密码恢复完成合同](recovery-completion-contract.md)：失败计数原子提交、锁外KDF及二次资格/版本检查、单次消费与匿名完成收据；仅Core/PG，HTTP尚待接线。
+- [本人改密Core/PG合同](self-password-change-contract.md)：锁外KDF、凭据版本CAS、全域退役与独立结果收据；Web 接入见[账号安全 SDK 契约](account-security-web-contract.md)。
+- [密码恢复开始合同](recovery-start-contract.md)：统一匿名形状、限额、代次取消及事务加密outbox；HTTP 接入和邮件投递分别见下方恢复 HTTP 与安全邮件契约。
+- [密码恢复完成合同](recovery-completion-contract.md)：失败计数原子提交、锁外KDF及二次资格/版本检查、单次消费与匿名完成收据；HTTP 接入见[密码恢复 HTTP 契约](recovery-http-contract.md)。
 - [安全邮件outbox合同](security-outbox-contract.md)：有界领取、租约CAS、Unknown不重发及清理；Core/PG已实现，O01a-B3宿主通过recovery_email显式启用发送循环；恢复HTTP条件挂载见[恢复HTTP合同](recovery-http-contract.md)。
 - [密码恢复HTTP合同](recovery-http-contract.md)：六项业务/browser条件路由、严格JSON和错误映射；需同时启用account security与recovery email。管理对应路由列于路由清单，未生成管理OpenAPI。
 - [Web自助安全SDK合同](account-security-web-contract.md)：业务与管理客户端共用的本人会话、撤销、改密、匿名恢复和结果收据能力；C2已提供持久日志、可见页面和刷新结果恢复，见[实施记录](../s03-c2-implementation-result.md)。

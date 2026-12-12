@@ -79,13 +79,13 @@
 ./scripts/docker_quickstart.sh admin@example.test
 ```
 
-按提示设置密码后，脚本会从源码构建镜像、启动隔离的 PostgreSQL、初始化 Schema 并创建平台管理员。打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/) 进入管理后台（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。
+脚本默认拉取预构建镜像，传入 `--build` 可从源码构建。按提示设置密码。脚本会启动隔离的 PostgreSQL、初始化 `tenant_v6` 并创建平台管理员。打开 [http://127.0.0.1:9200/](http://127.0.0.1:9200/) 进入管理后台（请使用 `127.0.0.1` 而非 `localhost`，浏览器会话校验完整来源）。
 
 自定义端口、持久卷与日常启停见 [Docker 启动指南](docker-quickstart.zh-CN.md)。
 
 ### 方式二：完整 V4 本机体验
 
-如需一并体验个人门户、租户治理、登录页品牌化、Mailpit 邮件验证和独立 HTTP 报告产品，准备一个名为 `pg` 的本机 PostgreSQL 18 容器后执行：
+如需一并体验个人门户、租户治理、登录页品牌化、Mailpit 邮件验证和独立 HTTP 报告产品，准备一个名为 `pg` 且已映射本机端口的 PostgreSQL 18 测试容器后执行：
 
 ```sh
 pnpm --dir web install --frozen-lockfile
@@ -151,15 +151,17 @@ EMBEDDED_IDP_APP_PG_URI=postgres://user:pass@localhost:5432/mydb
 ./scripts/dev_env.sh enabled  db-init
 ```
 
-对于启用 V4 个人账号与租户治理的 `tenant_v8`（使用 JSON 组合配置）：
+如需启用个人账号与租户治理，请另选一个**全新 Schema**，跳过上面的 `db-init`，使用自己的 JSON 宿主配置文件 `host.json` 初始化 `tenant_v8`。已有数据的环境请先查阅[兼容性说明](compatibility.zh-CN.md)。
 
 ```sh
-cargo run --locked -p embedded-idp-app -- v4-schema init --config <config.json>
+cargo run --locked -p embedded-idp-app -- v4-schema init --config host.json
 ```
 
 初始化会保留同一 PostgreSQL Schema 中与 IdP 无关的宿主业务表，并在出现对象名冲突时原子回滚。对已准备好的 Schema 再次执行只验证结构，不修改数据。
 
 ### 第六步：初始化平台管理员
+
+下列管理员初始化和启动命令适用于 `dev_env.sh` 模式。使用 JSON 配置的 V4 宿主请参阅[完整 V4 体验](v4-local-experience.zh-CN.md)。
 
 每种模式执行一次。密码只能通过标准输入传入，不能写入命令行参数或 `.env`：
 
@@ -189,7 +191,18 @@ unset ADMIN_PASSWORD
 
 ## 4. 嵌入 Rust 宿主
 
-当前工作区 crate 均设置 `publish = false`，请通过 Git 依赖或本地 workspace 路径引入。
+Rust crate 可通过 Git 或本地路径引入。在本工作区之外的 Axum 应用中，将以下依赖加入 `Cargo.toml`。所有 IdP crate 使用同一个发布标签，并提交应用的 `Cargo.lock`，锁定实际解析的提交。
+
+```toml
+[dependencies]
+axum = "0.7"
+embedded-idp-core = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-axum = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-security = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-storage-postgres = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+```
+
+在新项目中先运行 `cargo generate-lockfile`，再运行 `cargo check --locked`。包含运行时和报告路由的完整宿主依赖见[示例清单](../examples/no-tenant-host/Cargo.toml)。
 
 Core 服务与 PostgreSQL 存储构造函数均为**同步接口**，由宿主显式注入类型化配置。以下精简示例对应可运行的 [`examples/no-tenant-host/src/main.rs`](../examples/no-tenant-host/src/main.rs)：
 
@@ -421,7 +434,7 @@ Content-Type: application/json
 
 ### 可嵌入业务与自助组件（`@embedded-idp/react`）
 
-`@embedded-idp/react` 当前设置了 `private: true`（未发布到 npm），运行 `pnpm --dir web build` 后按本地目录或 tarball 引入。
+运行 `pnpm add @embedded-idp/react` 从 npm 安装。如需验证本地改动，可在仓库执行 `pnpm --dir web build`，再从本地包目录或 tarball 安装。
 
 主入口由宿主提供 React 19，**不依赖 Ant Design**、**不引入全局 CSS**，支持通过 `--embedded-idp-*` CSS 变量定制主题：
 
@@ -429,9 +442,9 @@ Content-Type: application/json
 import { EmbeddedAuth, EmbeddedIdentityClient } from "@embedded-idp/react";
 import "@embedded-idp/react/style.css";
 
-// 在组件外或 useMemo 中创建稳定实例；
+// 传入宿主业务路由前缀，本例的 /auth/... 挂载于根路径。
 // 同源 HttpOnly Refresh Cookie 模式传入 { mode: "cookie" }。
-const identity = new EmbeddedIdentityClient("/api", undefined, {
+const identity = new EmbeddedIdentityClient("/", undefined, {
   mode: "cookie",
 });
 
@@ -567,4 +580,4 @@ export EMBEDDED_IDP_APP_DEVICE_PROOF_ALGORITHM=ML-DSA-44
 - **审计日志留存**：按合规要求配置归档与留存周期。
 - **OIDC 与代理兼容性**：若下游 OIDC 客户端强依赖 OIDC Discovery 1.0 RS256 兼容，保持默认 RS256；若启用 ML-DSA-44，核对网关请求头长度上限。
 
-完整交付要求见[生产安全要求](rust-embedded-idp-production-security-delivery-v2.md)。
+请核对实际开放功能的 [API 契约](api/README.zh-CN.md)。[v2 安全交付文档](rust-embedded-idp-production-security-delivery-v2.md)包含历史迁移步骤和 SUT 专用部署要求。

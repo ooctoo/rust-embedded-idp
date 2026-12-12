@@ -83,7 +83,8 @@ Key flags & behavior:
 
 The UI uses local React 19 with `@embedded-idp/react` and
 `@embedded-idp/react/admin` (`./examples/tenant-host/run.sh build-web` builds
-the local packages first; packages are not published on npm). `EmbeddedAuth`
+the local packages first). External applications can install the
+[React package from npm](https://www.npmjs.com/package/@embedded-idp/react). `EmbeddedAuth`
 supports `beforeSessionChange?: () => boolean | Promise<boolean>` to confirm
 unsaved host drafts before switching tenants or logging out (it never blocks
 server-side revocation or invalidation from another tab).

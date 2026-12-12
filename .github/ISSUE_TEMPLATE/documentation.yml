@@ -1,0 +1,31 @@
+name: Documentation
+description: Point out missing, confusing or outdated instructions.
+labels: ["documentation", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Redact private details in commands and screenshots.
+        [Report suspected vulnerabilities privately](https://github.com/ooctoo/rust-embedded-idp/security/advisories/new).
+  - type: input
+    id: location
+    attributes:
+      label: Page or topic
+      description: Link to the section, give a file path, or name the topic you could not find.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release, branch or commit
+  - type: textarea
+    id: problem
+    attributes:
+      label: What was unclear, missing or incorrect?
+      description: Tell us what you were trying to do and where you got stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested correction or example

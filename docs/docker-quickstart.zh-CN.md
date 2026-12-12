@@ -7,6 +7,8 @@
 脚本默认从 GHCR 拉取 `ghcr.io/ooctoo/rust-embedded-idp` 预构建镜像（传入 `--build` 或设置
 `IDP_DOCKER_BUILD=1` 可改为从当前 checkout 源码构建），不需要本机安装 Rust、Node.js、pnpm 或 PostgreSQL。
 
+这个入口使用 `tenant_v6` 提供标准管理后台。如需体验个人门户、租户自助治理和报告产品，请使用[完整 V4 体验](v4-local-experience.zh-CN.md)，它会另建临时数据库。镜像版本和数据库结构版本的区别见[兼容性说明](compatibility.zh-CN.md)。
+
 ## 首次启动
 
 在仓库根目录执行：

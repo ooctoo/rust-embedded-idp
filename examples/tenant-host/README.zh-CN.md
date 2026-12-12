@@ -48,7 +48,9 @@ bootstrap-admin 的stdin是一行管理员密码。seed-fixtures 的stdin是严�
 
 ## React与无UI接入
 
-示例使用仓库本地 React19 与 `@embedded-idp/react` 构建产物入口、单独 `/admin` 子入口（build-web先构建嵌入包）；包未发布npm。EmbeddedAuth复用原有Cookie协调、租户选择和本人角色；新增可选 `beforeSessionChange: () => boolean | Promise<boolean>`，在切租户/退出前确认宿主草稿，返回false不执行身份操作，默认行为兼容。它不拦截其他标签页或服务端导致的失效；凭据撤销不能被草稿阻止。
+示例使用 React 19 和 `@embedded-idp/react` 的主入口及 `/admin` 入口。`build-web` 会先构建仓库内的嵌入包，外部应用可从 [npm 安装 React 包](https://www.npmjs.com/package/@embedded-idp/react)。
+
+`EmbeddedAuth` 支持 Cookie 协调、租户选择和本人角色查询。可选回调 `beforeSessionChange: () => boolean | Promise<boolean>` 允许宿主在切换租户或退出前确认草稿。返回 `false` 会取消本次操作，省略回调则默认允许。其他标签页或服务端导致的会话失效和凭据撤销不受此回调影响。
 
 业务查询绑定入口/session与递增generation，切换后清除数据/游标，忽略旧响应和旧错误。草稿只在页面内存，不写报告。固定Cookie入口的多标签共享会话，不承诺各标签独立租户。权限目录使用独立管理client；更换目标时卸载旧目录状态。示例CSS使用th-前缀，嵌入组件沿用自己的CSS作用域；无全局管理页面样式导入。
 

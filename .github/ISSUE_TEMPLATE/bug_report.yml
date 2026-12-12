@@ -1,0 +1,58 @@
+name: Bug report
+description: Report unexpected behavior with a reproducible example.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue is public.** [Report suspected vulnerabilities privately](https://github.com/ooctoo/rust-embedded-idp/security/advisories/new).
+        Use synthetic accounts. Omit personal data, passwords, keys, tokens, cookies,
+        connection strings and live invitation links from all text and attachments.
+  - type: input
+    id: version
+    attributes:
+      label: Affected version
+      description: Include the release, Git commit, image tag or npm package and version.
+    validations:
+      required: true
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Where did you see the problem?
+      multiple: true
+      options:
+        - Embedded Rust host
+        - Docker quick start
+        - Reference host or V4 experience
+        - Management console
+        - React or redirect package
+        - HTTP API or OIDC
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include relevant OS, browser, Rust, Node.js and PostgreSQL versions. If known, add tenancy mode and schema version.
+      placeholder: Linux, Node.js 22, PostgreSQL 18, enabled, tenant_v8
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Start with the example or setup steps you used. Give the smallest sequence that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Include the relevant redacted error message or HTTP status if available.
+    validations:
+      required: true

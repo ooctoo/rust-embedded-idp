@@ -1,10 +1,14 @@
 # Host Integration v1
 
-> The 2.0 authorization contract is documented in [business-scoped authorization and business administrators](business-domain-authorization-design-v1.md). The 3.0.0 milestone introduced the tenant_v6 device lifecycle and two-way scan-login contracts, which remain the 3.1.0 default. Management selects a tenant; same-tenant lists use an optional business filter, while creation, detail and mutation requests carry or derive the exact business. Old requests without the exact business header and old affected cursors must be updated. Existing person-bound authentication and device-proof wire formats remain unchanged.
+> **Integrating a new host?** Start with the [Rust guide](user-guide.md#4-embedding-the-module-in-a-rust-host),
+> [API contracts](api/README.md) and [schema compatibility](compatibility.md).
+> This file also preserves older single-domain examples and version-specific
+> design notes. Use the current contracts for wire formats and defaults.
 
-> 浏览器 Cookie 接入的新增契约见[浏览器会话设计](browser-session-design.md)。原显式令牌与设备证明接口继续适用；本期不支持跨标签页同时使用不同业务租户。
-
-> 3.1.0 参考服务默认使用 `tenant_v6`、RS256 与 Ed25519。[显式启用 ML-DSA-44](post-quantum-signatures.md) 时，仅更换 JWT 算法无需升级 schema；更换设备证明算法须新建 `tenant_v7`。设备身份接口及从 `tenant_v3` 到 `tenant_v4` 的显式迁移见[设备生命周期设计](device-identity-lifecycle-design-v1.md)和[实施计划](device-identity-lifecycle-implementation-plan.md)；扫码登录及 `tenant_v4/v5 → tenant_v6` 升级见[扫码登录设计](device-scan-login-design-v1.md)和[升级手册](device-scan-login-upgrade.md)。下文按历史阶段保留的 `tenant_v3`/`tenant_v4` 描述不代表当前参考服务可连接旧结构。
+For a host upgrade, review the [business scope rules](business-domain-authorization-design-v1.md),
+[browser sessions](browser-session-design.md) and [device upgrade steps](device-scan-login-upgrade.md).
+Management lists can filter by business within a tenant. Detail requests
+and writes must specify or derive the exact business.
 
 ## Current reference-host composition
 
@@ -37,8 +41,8 @@ The older single-domain composition examples below describe the legacy crate
 surface, not the current reference executable. Use the tenant-aware sections and
 the reference composition when implementing new hosts; no old-token or schema
 compatibility layer is installed. A minimal, independent [no-tenant host example](../examples/no-tenant-host/README.md)
-now demonstrates an actual business-resource check. Embedded device self-service
-UI and performance acceptance remain separate work.
+demonstrates an actual business-resource check. See the [React guide](react-ui-integration-design.md)
+for embedded device self-service.
 
 ### Device-only offline sync transport
 

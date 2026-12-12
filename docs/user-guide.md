@@ -107,8 +107,9 @@ Requires Docker and Compose v2; no local Rust or Node toolchain needed:
 ./scripts/docker_quickstart.sh admin@example.test
 ```
 
-Enter a password when prompted. The script builds from source, starts an
-isolated PostgreSQL instance, initializes the schema, bootstraps the platform
+The script pulls a prebuilt image by default (pass `--build` to build from
+source). Enter a password when prompted. It starts an isolated PostgreSQL
+instance, initializes `tenant_v6`, bootstraps the platform
 administrator, and serves the management console at
 [http://127.0.0.1:9200/](http://127.0.0.1:9200/). Always open `127.0.0.1`
 rather than `localhost`, because browser sessions validate exact origin.
@@ -120,7 +121,7 @@ persistent volumes, and restart commands.
 
 To try the personal portal, tenant governance, login-page branding, Mailpit
 email verification, and an independent HTTP report product together, start a
-local PostgreSQL 18 container named `pg` and run:
+local PostgreSQL 18 test container named `pg` with a published port and run:
 
 ```sh
 pnpm --dir web install --frozen-lockfile
@@ -191,11 +192,13 @@ For the standard `dev_env.sh` reference modes (`tenant_v6` by default, or
 ./scripts/dev_env.sh enabled  db-init
 ```
 
-For V4 (`tenant_v8`, enabling personal accounts and tenant governance) with a
-JSON composition config:
+For personal accounts and tenant governance, use a **separate fresh schema**
+instead of running `db-init` above. With your JSON host configuration in
+`host.json`, initialize `tenant_v8` using the following command. See
+[compatibility](compatibility.md) before working with existing data.
 
 ```sh
-cargo run --locked -p embedded-idp-app -- v4-schema init --config <config.json>
+cargo run --locked -p embedded-idp-app -- v4-schema init --config host.json
 ```
 
 Initialization preserves unrelated host tables in the same PostgreSQL schema
@@ -203,6 +206,9 @@ and atomically rejects conflicting IdP object names. Re-running on an already
 initialized schema validates the layout without altering data.
 
 ### Step 6: bootstrap a platform administrator
+
+The following bootstrap and start commands apply to the `dev_env.sh` modes.
+For a complete JSON-configured V4 host, use the [V4 walkthrough](v4-local-experience.md).
 
 Run once per mode. Passwords are accepted via stdin only — never in CLI
 arguments or `.env`:
@@ -235,8 +241,23 @@ schema state.
 
 ## 4. Embedding the module in a Rust host
 
-Workspace crates currently set `publish = false`; depend on them via Git or a
-local workspace path.
+The Rust crates are available through Git or local paths. For an Axum
+application outside this workspace, add these entries to `Cargo.toml`.
+Keep all IdP crates on the same release tag and commit the application's
+`Cargo.lock` to pin the resolved revision.
+
+```toml
+[dependencies]
+axum = "0.7"
+embedded-idp-core = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-axum = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-security = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+embedded-idp-storage-postgres = { git = "https://github.com/ooctoo/rust-embedded-idp.git", tag = "v4.0.0" }
+```
+
+In a new project, run `cargo generate-lockfile` and then `cargo check --locked`.
+For a complete host with a runtime and report routes, see the
+[example manifest](../examples/no-tenant-host/Cargo.toml).
 
 Core services and PostgreSQL store constructors are **synchronous** and take
 typed configuration injected by the host. The excerpt below follows the real
@@ -529,9 +550,9 @@ frontend server is needed for local development.
 
 ### Embeddable business & self-service components (`@embedded-idp/react`)
 
-`@embedded-idp/react` is currently marked `private: true` (not published on
-npm). Build it locally with `pnpm --dir web build` and install from the local
-package directory or tarball.
+Install from npm with `pnpm add @embedded-idp/react`. To test local changes,
+run `pnpm --dir web build` in the repository and install from the package
+directory or a packed tarball.
 
 The main entry requires React 19 from the host, has **no Ant Design dependency**,
 imports **no global CSS**, and supports theming via `--embedded-idp-*` CSS
@@ -541,9 +562,9 @@ variables:
 import { EmbeddedAuth, EmbeddedIdentityClient } from "@embedded-idp/react";
 import "@embedded-idp/react/style.css";
 
-// Create a stable client instance outside render (or in useMemo).
+// Use the host business route prefix. Here /auth/... is mounted at the root.
 // Pass { mode: "cookie" } for same-origin HttpOnly refresh cookie sessions.
-const identity = new EmbeddedIdentityClient("/api", undefined, {
+const identity = new EmbeddedIdentityClient("/", undefined, {
   mode: "cookie",
 });
 
@@ -707,5 +728,6 @@ host must own:
   OIDC Discovery 1.0 RS256 support; size proxy headers for ML-DSA-44 if opted
   in.
 
-See [production security requirements](rust-embedded-idp-production-security-delivery-v2.md)
-for the complete delivery contract.
+Consult the [API contracts](api/README.md) for the features you expose.
+The [v2 security delivery document](rust-embedded-idp-production-security-delivery-v2.md)
+includes historical migration steps and SUT-specific deployment requirements.
