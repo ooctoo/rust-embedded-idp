@@ -1,0 +1,41 @@
+name: Feature request
+description: Describe a use case the current implementation does not cover.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a fictional scenario and omit credentials and personal data.
+        [Report suspected vulnerabilities privately](https://github.com/ooctoo/rust-embedded-idp/security/advisories/new).
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do?
+      description: Describe who needs this and how they use the project today.
+    validations:
+      required: true
+  - type: textarea
+    id: limitation
+    attributes:
+      label: What gets in the way?
+      description: Mention any approaches you have tried and where they fall short.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a successful outcome look like?
+      description: A concrete example of the desired behavior is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility and security considerations
+      description: Mention any expected changes to existing clients, data, permissions or tenant isolation.
+  - type: checkboxes
+    id: participation
+    attributes:
+      label: Participation
+      options:
+        - label: I can help implement or test this feature.

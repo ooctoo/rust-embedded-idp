@@ -1,9 +1,8 @@
-# Opt-in post-quantum signatures (3.1.0)
+# Opt-in post-quantum signatures
 
-3.1.0 keeps the 3.0 defaults: RS256 for access, ID and management JWTs,
-Ed25519 for tenant-device proof, and the existing DER key path and
-`tenant_v6` schema. Neither key format nor untrusted traffic selects a
-policy. Switching defaults is planned for 4.0, not part of this release.
+The 4.0.x reference host defaults to RS256 for access, ID and management JWTs
+and Ed25519 for tenant-device proofs. ML-DSA-44 remains opt-in. A key format
+or an incoming request cannot switch the configured algorithm.
 
 The JWT and device-proof settings are independent:
 
@@ -19,16 +18,16 @@ The JWT and device-proof settings are independent:
   `TENANT_HOST_SIGNING_ALGORITHM` and `TENANT_HOST_SIGNING_KEY_FILE`
   names. Embedded Rust hosts pass `JwtSigningAlgorithm::MlDsa44` to
   `JwtSigningKey::from_bytes`. Invalid selectors and mismatched keys fail.
-- For ML-DSA device proofs, select a **new** schema, set the device
-  algorithm, and run `db-init` to create `tenant_v7`, then bootstrap
-  and enroll matching devices. Embedders can call
-  `initialize_access_schema_with_device_pqc`, open the store with
+- For ML-DSA device proofs, use `tenant_v7` or `tenant_v8`. On a fresh
+  schema, select the device algorithm and run `db-init` to create v7, or
+  use `v4-schema init` to create v8 for V4 governance. Bootstrap the
+  administrator and enroll matching devices. Embedders initializing v7 can
+  call `initialize_access_schema_with_device_pqc`, open the store with
   `PostgresAccessStore::new_with_device_pqc(adapter, mode, true)` after
   bootstrap, and use `DeviceProofCrypto::MlDsa44` for both the public-key
-  parser and signature verifier. Normal 3.1.0 initialization
-  creates `tenant_v6`, keeps existing v6 intact, and requires no migration.
-  Enabling device PQ on v6 fails at startup; there is no in-place v6 to v7
-  migration. JWT-only opt-in can continue to use v6.
+  parser and signature verifier. The default `tenant_v6` layout supports
+  JWT-only opt-in but rejects ML-DSA device proofs at startup. See
+  [schema compatibility](compatibility.md) before changing an existing host.
 - For device clients, pass `algorithm: "ML-DSA-44"` in registration and
   rotation options or on the scan signer. Use
   `SCAN_DEVICE_PROOF_ALGORITHM=ML-DSA-44` for the native example, with

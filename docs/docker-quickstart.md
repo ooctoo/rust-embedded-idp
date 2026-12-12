@@ -9,6 +9,12 @@ prebuilt `ghcr.io/ooctoo/rust-embedded-idp` image from GHCR (pass `--build` or
 set `IDP_DOCKER_BUILD=1` to build from the current checkout instead), so no
 local Rust, Node.js, pnpm, or PostgreSQL installation is required.
 
+This quickstart uses the standard management console on `tenant_v6`.
+For the personal portal, self-service tenant governance and the report
+product, use the [V4 walkthrough](v4-local-experience.md) with its own
+temporary database. The [compatibility guide](compatibility.md) explains
+the difference between the image tag and the database layout.
+
 ## First start
 
 From the repository root:

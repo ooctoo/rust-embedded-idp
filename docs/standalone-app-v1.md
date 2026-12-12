@@ -7,23 +7,28 @@ operations, and its other security controls.
 
 For a local container-based trial without a host Rust or Node toolchain, use
 the [Docker Compose quickstart](docker-quickstart.md). It provides an isolated
-Enabled-mode database and console.
+Enabled-mode database and console on `tenant_v6`. The [V4 walkthrough](v4-local-experience.md)
+uses a temporary `tenant_v8` database for personal accounts and tenant governance.
+Check [schema compatibility](compatibility.md) before changing an existing installation.
 
 ## Prepare a local mode
 
 The reference host has two independent local modes, `disabled` and `enabled`.
-Both use the default `tenant_v6` Access schema and require an offline administrator
-bootstrap before they can serve traffic. `init` copies templates only; it never
+Both default to `tenant_v6` and require an offline administrator bootstrap
+before they can serve traffic. Opting into ML-DSA-44 device proofs before
+initialization selects `tenant_v7`. `init` copies templates only; it never
 rewrites an existing `.env` or `.env.<mode>` file.
 An existing `tenant_v3`, `tenant_v4` or `tenant_v5` schema must be backed up and
 upgraded with the explicit [device lifecycle upgrade procedure](device-identity-lifecycle-upgrade.md)
-and [scan-login upgrade procedure](device-scan-login-upgrade.md) before starting
-3.0.0; `db-init` does not upgrade it. Existing `tenant_v2` data
+and [scan-login upgrade procedure](device-scan-login-upgrade.md) to reach
+`tenant_v6`. The `db-init` command does not upgrade existing schemas. Existing `tenant_v2` data
 must first follow the business authorization migration described in the
 [business authorization design](business-domain-authorization-design-v1.md).
 
 ```bash
+pnpm --dir web install --frozen-lockfile
 ./scripts/dev_env.sh disabled init
+# Set EMBEDDED_IDP_APP_PG_URI in the shared .env before continuing.
 ./scripts/dev_env.sh disabled key-init
 ./scripts/dev_env.sh disabled db-init
 ./scripts/dev_env.sh disabled bootstrap-admin \
@@ -209,12 +214,10 @@ The local templates document the complete environment-variable set:
 keys untracked and owner-readable only.
 
 The current management UI covers login, tenants, roles, permissions, members,
-account security, devices, sessions, clients, audit, and diagnostics. A local
-React package provides embedded login, self-role and permission-directory components. A real
-business-resource host example, embedded device self-service UI, remaining
-browser interaction checks, and performance acceptance are still pending.
-For API contracts and embedding guidance, use the current
-[host integration guide](host-integration-v1.md).
+account security, devices, sessions, clients, audit, and diagnostics.
+The [React package](react-ui-integration-design.md) provides embeddable login,
+device self-service and directory components. See the [host examples](../examples/README.md)
+for business-resource authorization and the [API index](api/README.md) for HTTP contracts.
 
 ## Browser sessions
 

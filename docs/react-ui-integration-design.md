@@ -2,8 +2,9 @@
 
 [English](react-ui-integration-design.md) | [简体中文](react-ui-integration-design.zh-CN.md)
 
-The `web` workspace produces two surfaces from one codebase (neither is
-published on npm; `@embedded-idp/react` sets `private: true`):
+The reference host embeds the management console. For a separate React
+application, install the component package from npm with
+`pnpm add @embedded-idp/react`. The main and admin entries share one package.
 
 | Surface / entry | Contents | Peer / runtime dependencies |
 | --- | --- | --- |
@@ -39,11 +40,14 @@ assets before compiling `embedded-idp-app`.
 
 ### Business login component (`@embedded-idp/react`)
 
+Pass the host's business route prefix. The [single-domain example](../examples/no-tenant-host/README.md)
+uses `/` for `/auth/...`. A host serving `/api/auth/...` would use `/api`.
+
 ```tsx
 import { EmbeddedAuth, EmbeddedIdentityClient } from "@embedded-idp/react";
 import "@embedded-idp/react/style.css";
 
-const identity = new EmbeddedIdentityClient("/api");
+const identity = new EmbeddedIdentityClient("/");
 export function Login() {
   return <EmbeddedAuth client={identity} language="en-US" />;
 }
