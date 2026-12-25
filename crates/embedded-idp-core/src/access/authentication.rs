@@ -898,6 +898,19 @@ where
             vec![r.tenant.id.clone()]
         })?)
     }
+    fn is_allowed_source_client(
+        &self,
+        client_id: &str,
+        allowed_source_client_ids: &[String],
+    ) -> bool {
+        if client_id == self.entry.client_id {
+            return true;
+        }
+        self.purpose == AccessTokenPurpose::Business
+            && allowed_source_client_ids
+                .iter()
+                .any(|allowed| !allowed.is_empty() && allowed == client_id)
+    }
     fn require_session_identity(
         &self,
         tx: &mut impl TenantAuthTransaction,
@@ -907,6 +920,26 @@ where
         account: &str,
         now: SystemTime,
     ) -> Result<(), TenantAuthError> {
+        self.require_session_identity_for_clients(
+            tx,
+            session,
+            tenant,
+            session_id,
+            account,
+            now,
+            &[],
+        )
+    }
+    pub(super) fn require_session_identity_for_clients(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        session: &TenantSession,
+        tenant: &str,
+        session_id: &str,
+        account: &str,
+        now: SystemTime,
+        allowed_source_client_ids: &[String],
+    ) -> Result<(), TenantAuthError> {
         if !self.require_member(tx, tenant, account)? {
             return Err(TenantAuthError::InvalidSession);
         }
@@ -915,7 +948,7 @@ where
             || session.tenant_id != tenant
             || session.id != session_id
             || session.account_id != account
-            || session.client_id != self.entry.client_id
+            || !self.is_allowed_source_client(&session.client_id, allowed_source_client_ids)
             || session.status != SessionStatus::Active
             || session.authenticated_at > session.created_at
             || session.created_at > now
@@ -933,10 +966,29 @@ where
         account: &str,
         now: SystemTime,
     ) -> Result<TenantSession, TenantAuthError> {
+        self.active_session_for_clients(tx, tenant, session_id, account, now, &[])
+    }
+    pub(super) fn active_session_for_clients(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        tenant: &str,
+        session_id: &str,
+        account: &str,
+        now: SystemTime,
+        allowed_source_client_ids: &[String],
+    ) -> Result<TenantSession, TenantAuthError> {
         let session = tx
             .session(tenant, session_id)?
             .ok_or(TenantAuthError::InvalidSession)?;
-        self.require_session_identity(tx, &session, tenant, session_id, account, now)?;
+        self.require_session_identity_for_clients(
+            tx,
+            &session,
+            tenant,
+            session_id,
+            account,
+            now,
+            allowed_source_client_ids,
+        )?;
         if let Some(device) = &session.device_id {
             let authority = tx
                 .session_device(tenant, account, device)?
@@ -1011,6 +1063,13 @@ where
         Ok(record)
     }
     fn validate_token(&self, raw: &SecretString) -> Result<ValidatedAccessToken, TenantAuthError> {
+        self.validate_token_for_clients(raw, &[])
+    }
+    fn validate_token_for_clients(
+        &self,
+        raw: &SecretString,
+        allowed_source_client_ids: &[String],
+    ) -> Result<ValidatedAccessToken, TenantAuthError> {
         let now = self.clock.now();
         let token = self
             .tokens
@@ -1018,7 +1077,7 @@ where
             .ok_or(TenantAuthError::InvalidSession)?;
         if self.validate_login_tenant(&token.tenant_id).is_err()
             || token.purpose != self.purpose
-            || token.client_id != self.entry.client_id
+            || !self.is_allowed_source_client(&token.client_id, allowed_source_client_ids)
             || token.issued_at > now
             || token.expires_at <= now
         {
@@ -1069,6 +1128,14 @@ where
         tx: &mut impl TenantAuthTransaction,
         token: &ValidatedAccessToken,
     ) -> Result<(AccessActor, TenantSession), TenantAuthError> {
+        self.locked_token_session_for_clients(tx, token, &[])
+    }
+    fn locked_token_session_for_clients(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        token: &ValidatedAccessToken,
+        allowed_source_client_ids: &[String],
+    ) -> Result<(AccessActor, TenantSession), TenantAuthError> {
         tx.lock_tenants(&[token.tenant_id.clone()])?;
         let account = tx
             .lock_account(&token.subject_account_id)?
@@ -1078,12 +1145,20 @@ where
             || account.id != token.subject_account_id
             || token.expires_at <= now
             || !tx.client_exists(&self.entry.client_id)?
+            || !tx.client_exists(&token.client_id)?
         {
             return Err(TenantAuthError::InvalidSession);
         }
-        let session =
-            self.active_session(tx, &token.tenant_id, &token.session_id, &account.id, now)?;
-        if token.issued_at < session.created_at
+        let session = self.active_session_for_clients(
+            tx,
+            &token.tenant_id,
+            &token.session_id,
+            &account.id,
+            now,
+            allowed_source_client_ids,
+        )?;
+        if session.client_id != token.client_id
+            || token.issued_at < session.created_at
             || token.expires_at > session.expires_at
             || session
                 .scope
@@ -1100,6 +1175,17 @@ where
             },
             session,
         ))
+    }
+    pub(super) fn authenticate_for_clients(
+        &self,
+        access_token: SecretString,
+        allowed_source_client_ids: &[String],
+    ) -> Result<AccessActor, TenantAuthError> {
+        let token = self.validate_token_for_clients(&access_token, allowed_source_client_ids)?;
+        self.store.auth_transaction(self.mode, |tx| {
+            self.locked_token_session_for_clients(tx, &token, allowed_source_client_ids)
+                .map(|(actor, _)| actor)
+        })
     }
     fn locked_token(
         &self,

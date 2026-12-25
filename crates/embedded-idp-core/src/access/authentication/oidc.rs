@@ -136,6 +136,7 @@ pub struct CoreTenantOidcService<S, T, G, D, C, I, V> {
     client_secrets: V,
     require_s256_pkce: bool,
     scope_authorization: Option<std::sync::Arc<ScopeAuthorization>>,
+    allowed_source_client_ids: Vec<String>,
 }
 impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
     /// Opt-in authorization-code policy for hosts requiring S256 for every client.
@@ -149,6 +150,14 @@ impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
         policy: impl Fn(&str, &str, &str) -> bool + Send + Sync + 'static,
     ) -> Self {
         self.scope_authorization = Some(std::sync::Arc::new(policy));
+        self
+    }
+    /// Opt-in allowlist of first-party source `client_id`s whose active business
+    /// sessions may authorize OIDC codes for this service's target client.
+    /// When unconfigured (default), only sessions belonging to the target client
+    /// itself are accepted.
+    pub fn with_allowed_source_client_ids(mut self, client_ids: Vec<String>) -> Self {
+        self.allowed_source_client_ids = client_ids;
         self
     }
 
@@ -183,6 +192,7 @@ impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
             client_secrets,
             require_s256_pkce: false,
             scope_authorization: None,
+            allowed_source_client_ids: Vec::new(),
         })
     }
 }
@@ -258,7 +268,7 @@ where
                     && (!scope.split_whitespace().any(|s| s == "openid") || request.nonce.is_some())
                     && request.code_challenge_method == Some(PkceChallengeMethod::S256)
             }
-            None => client.redirect_uris.contains(&request.redirect_uri),
+            None => client.permits_redirect_uri(&request.redirect_uri),
         };
         if !redirect_allowed {
             return Err(TenantAuthError::InvalidAuthorization);
@@ -285,12 +295,13 @@ where
         }
         let (version, method) =
             self.authorization_profile(tx, &actor.tenant_id, &request, &scope)?;
-        let source = self.auth.active_session(
+        let source = self.auth.active_session_for_clients(
             tx,
             &actor.tenant_id,
             &actor.session_id,
             &actor.subject_id,
             self.auth.clock.now(),
+            &self.allowed_source_client_ids,
         )?;
         self.auth.require_switch_lifetime(&source)?;
         if source
@@ -430,7 +441,7 @@ where
             let client = self.client(tx)?;
             let profile = self.current_profile(tx, &client, &code.tenant_id)?;
             let redirect_allowed = profile.as_ref().map_or_else(
-                || client.redirect_uris.contains(&code.redirect_uri),
+                || client.permits_redirect_uri(&code.redirect_uri),
                 |p| {
                     p.permits_redirect(&code.redirect_uri)
                         && code.code_challenge_method == Some(PkceChallengeMethod::S256)
@@ -482,13 +493,14 @@ where
             let source = tx
                 .session(&code.tenant_id, &code.source_session_id)?
                 .ok_or(TenantAuthError::InvalidGrant)?;
-            self.auth.require_session_identity(
+            self.auth.require_session_identity_for_clients(
                 tx,
                 &source,
                 &code.tenant_id,
                 &code.source_session_id,
                 &account.id,
                 self.auth.clock.now(),
+                &self.allowed_source_client_ids,
             )?;
             if source.created_at > code.created_at
                 || source

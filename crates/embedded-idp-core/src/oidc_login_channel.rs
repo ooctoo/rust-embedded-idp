@@ -125,7 +125,12 @@ fn loopback(uri: &Url, raw: &str) -> bool {
             || authority
                 .strip_prefix(literal)
                 .and_then(|rest| rest.strip_prefix(':'))
-                .is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p > 0)))
+                .is_some_and(|port| {
+                    !port.is_empty()
+                        && !port.starts_with('0')
+                        && port.bytes().all(|b| b.is_ascii_digit())
+                        && port.parse::<u16>().is_ok()
+                }))
 }
 fn valid_issuer(raw: &str) -> bool {
     parsed(raw).is_some_and(|url| {

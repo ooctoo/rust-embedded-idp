@@ -284,6 +284,35 @@ impl OidcClient {
 
         Ok(())
     }
+
+    /// Checks whether a runtime `redirect_uri` is permitted by this client's
+    /// registered `redirect_uris`, including RFC 8252 Section 7.3 ephemeral
+    /// loopback IP port matching (`127.0.0.1` / `[::1]` registered without a port).
+    pub fn permits_redirect_uri(&self, redirect_uri: &str) -> bool {
+        if has_forbidden_redirect_chars(redirect_uri) {
+            return false;
+        }
+        if self
+            .redirect_uris
+            .iter()
+            .any(|registered| registered == redirect_uri)
+        {
+            return true;
+        }
+        let Some(candidate) = parse_loopback_redirect(redirect_uri) else {
+            return false;
+        };
+        if !candidate.host.is_ip_literal() || candidate.port.is_none() {
+            return false;
+        }
+        self.redirect_uris.iter().any(|registered| {
+            parse_loopback_redirect(registered).is_some_and(|reg| {
+                reg.host == candidate.host
+                    && reg.port.is_none()
+                    && reg.path_and_query == candidate.path_and_query
+            })
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,25 +350,163 @@ pub enum ClientValidationError {
     InvalidLoginProfile,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoopbackHost {
+    Ipv4,
+    Ipv6,
+    Localhost,
+}
+
+impl LoopbackHost {
+    fn is_ip_literal(self) -> bool {
+        matches!(self, Self::Ipv4 | Self::Ipv6)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedLoopbackRedirect<'a> {
+    host: LoopbackHost,
+    port: Option<u16>,
+    path_and_query: &'a str,
+}
+
+fn has_forbidden_redirect_chars(value: &str) -> bool {
+    value.is_empty()
+        || value.len() > 2048
+        || value.bytes().any(|b| b <= b' ' || b == 0x7f)
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || value.contains(['#', '*', '\\'])
+}
+
+fn parse_strict_port(raw: &str) -> Option<u16> {
+    if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u16>().ok().filter(|&port| port > 0)
+}
+
+fn parse_loopback_redirect(value: &str) -> Option<ParsedLoopbackRedirect<'_>> {
+    if has_forbidden_redirect_chars(value) {
+        return None;
+    }
+    let rest = value.strip_prefix("http://")?;
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let path_and_query = &rest[authority_end..];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    let (host, port) = if let Some(after_ipv6) = authority.strip_prefix("[::1]") {
+        let port = if after_ipv6.is_empty() {
+            None
+        } else if let Some(raw_port) = after_ipv6.strip_prefix(':') {
+            Some(parse_strict_port(raw_port)?)
+        } else {
+            return None;
+        };
+        (LoopbackHost::Ipv6, port)
+    } else if authority.starts_with('[') {
+        return None;
+    } else {
+        let (raw_host, port) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(parse_strict_port(p)?)),
+            None => (authority, None),
+        };
+        let host = match raw_host {
+            "127.0.0.1" => LoopbackHost::Ipv4,
+            "localhost" => LoopbackHost::Localhost,
+            _ => return None,
+        };
+        (host, port)
+    };
+
+    let parsed = url::Url::parse(value).ok()?;
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+
+    Some(ParsedLoopbackRedirect {
+        host,
+        port,
+        path_and_query,
+    })
+}
+
 fn is_loopback_redirect(value: &str) -> bool {
-    value.starts_with("http://127.0.0.1") || value.starts_with("http://localhost")
+    parse_loopback_redirect(value).is_some()
 }
 
 fn is_https_redirect(value: &str) -> bool {
-    value.starts_with("https://")
+    if has_forbidden_redirect_chars(value) {
+        return false;
+    }
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    url::Url::parse(value).is_ok_and(|parsed| {
+        parsed.scheme() == "https"
+            && parsed.host().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.fragment().is_none()
+    })
 }
 
 fn is_private_use_uri(value: &str) -> bool {
-    let Some((scheme, _rest)) = value.split_once("://") else {
+    if has_forbidden_redirect_chars(value) {
+        return false;
+    }
+    let Some((scheme, after_colon)) = value.split_once(':') else {
         return false;
     };
+    if scheme.is_empty()
+        || scheme.eq_ignore_ascii_case("http")
+        || scheme.eq_ignore_ascii_case("https")
+    {
+        return false;
+    }
 
-    !scheme.is_empty()
-        && scheme != "http"
-        && scheme != "https"
-        && scheme
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    if let Some(rest) = after_colon.strip_prefix("//") {
+        !rest.is_empty()
+            && scheme
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic())
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+            && url::Url::parse(value).is_ok_and(|parsed| parsed.fragment().is_none())
+    } else if let Some(rest) = after_colon.strip_prefix('/') {
+        let path_part = rest.split('?').next().unwrap_or("");
+        scheme.contains('.')
+            && scheme
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase())
+            && scheme.split('.').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            && !path_part.is_empty()
+            && url::Url::parse(value).is_ok_and(|parsed| {
+                parsed.host().is_none() && parsed.fragment().is_none() && parsed.path().len() > 1
+            })
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -431,5 +598,201 @@ mod tests {
             client.validate(),
             Err(ClientValidationError::PublicClientCannotHaveClientSecret)
         );
+    }
+
+    #[test]
+    fn public_desktop_accepts_rfc8252_private_use_and_strict_loopback_redirects() {
+        let client = OidcClient {
+            client_id: "desktop-app".to_string(),
+            client_name: "Desktop App".to_string(),
+            redirect_uris: vec![
+                "com.example.desktop:/oauth/callback".to_string(),
+                "org.example.app-1:/cb?mode=native".to_string(),
+                "com.example.desktop:/oauth?next=https://example.com".to_string(),
+                "myapp://auth/callback".to_string(),
+                "com.example.desktop://oauth/callback".to_string(),
+                "http://127.0.0.1/callback".to_string(),
+                "http://127.0.0.1:1/callback".to_string(),
+                "http://127.0.0.1:65535/callback".to_string(),
+                "http://[::1]/callback".to_string(),
+                "http://[::1]:49152/callback".to_string(),
+                "http://localhost/callback".to_string(),
+                "http://localhost:8080/callback".to_string(),
+            ],
+            client_type: OidcClientType::PublicDesktop,
+            pkce_required: true,
+            client_secret_hash: None,
+        };
+
+        assert_eq!(client.validate(), Ok(()));
+    }
+
+    #[test]
+    fn private_use_and_loopback_redirects_reject_security_boundary_violations() {
+        let invalid_public_redirects = [
+            // Host boundary & non-exact loopback bypasses
+            "http://localhost.evil.example.com/cb",
+            "http://127.0.0.1.evil.example.com/cb",
+            "http://[::1].evil.example.com/cb",
+            "http://2130706433/cb",
+            "http://127.0.0.2/cb",
+            "http://127.1/cb",
+            "http://0177.0.0.1/cb",
+            "http://[::0:1]/cb",
+            // Userinfo (@) smuggling
+            "http://127.0.0.1@evil.example.com/cb",
+            "http://localhost@evil.example.com/cb",
+            "http://user:pass@127.0.0.1/cb",
+            "http://@127.0.0.1/cb",
+            // Invalid ports including :0, overflow, leading zero, signed, empty
+            "http://127.0.0.1:0/cb",
+            "http://[::1]:0/cb",
+            "http://localhost:0/cb",
+            "http://127.0.0.1:65536/cb",
+            "http://127.0.0.1:08080/cb",
+            "http://127.0.0.1:+80/cb",
+            "http://127.0.0.1:/cb",
+            // Wildcards, fragments, whitespace, control characters, backslash
+            "http://127.0.0.1/cb*",
+            "http://127.0.0.1/cb#frag",
+            "http://[::1]:8080/cb#frag",
+            "http://127.0.0.1/call back",
+            "http://127.0.0.1/cb\n",
+            "http://127.0.0.1\\@evil.example.com/cb",
+            // Invalid private-use URIs
+            "com.example.desktop:/oauth/callback#frag",
+            "myapp://auth/callback#frag",
+            "com.example.desktop:/oauth/*",
+            "myapp://auth/*",
+            "com.example.desktop:/oauth/call back",
+            "myapp://auth/call\tback",
+            "myapp://auth/callback\n",
+            "myapp://auth/callback\x7f",
+            "COM.example.desktop:/oauth/callback",
+            "nodot:/oauth/callback",
+            "com..example:/oauth/callback",
+            ".com.example:/oauth/callback",
+            "com.example.:/oauth/callback",
+            "1com.example:/oauth/callback",
+            "com.example.desktop:/",
+            "com.example.desktop:/?a=1",
+            "com.example.desktop:oauth/callback",
+            "javascript:alert(1)",
+            "HTTP://example.com/cb",
+            "HTTPS://example.com/cb",
+            "myapp://",
+        ];
+
+        for uri in invalid_public_redirects {
+            let client = OidcClient {
+                client_id: "desktop-app".to_string(),
+                client_name: "Desktop App".to_string(),
+                redirect_uris: vec![uri.to_string()],
+                client_type: OidcClientType::PublicDesktop,
+                pkce_required: true,
+                client_secret_hash: None,
+            };
+            assert_eq!(
+                client.validate(),
+                Err(ClientValidationError::InvalidRedirectUri(uri.to_string())),
+                "expected invalid public redirect to be rejected: {uri}"
+            );
+        }
+
+        let invalid_web_redirects = [
+            "http://localhost.evil.example.com/cb",
+            "http://127.0.0.1.evil.example.com/cb",
+            "http://127.0.0.1@evil.example.com/cb",
+            "http://127.0.0.1:0/cb",
+            "https://example.com/cb#frag",
+            "https://example.com/*",
+            "https://user@example.com/cb",
+            "https://example.com/call back",
+        ];
+        for uri in invalid_web_redirects {
+            let client = OidcClient {
+                client_id: "web-app".to_string(),
+                client_name: "Web App".to_string(),
+                redirect_uris: vec![uri.to_string()],
+                client_type: OidcClientType::ConfidentialWeb,
+                pkce_required: false,
+                client_secret_hash: Some("secret-hash".to_string()),
+            };
+            assert_eq!(
+                client.validate(),
+                Err(ClientValidationError::InvalidRedirectUri(uri.to_string())),
+                "expected invalid confidential redirect to be rejected: {uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn permits_redirect_uri_enforces_rfc8252_ephemeral_loopback_ip_ports() {
+        let dynamic_client = OidcClient {
+            client_id: "desktop-app".to_string(),
+            client_name: "Desktop App".to_string(),
+            redirect_uris: vec![
+                "http://127.0.0.1/callback".to_string(),
+                "http://[::1]/callback".to_string(),
+                "http://localhost/callback".to_string(),
+                "com.example.desktop:/oauth/callback".to_string(),
+            ],
+            client_type: OidcClientType::PublicDesktop,
+            pkce_required: true,
+            client_secret_hash: None,
+        };
+        assert_eq!(dynamic_client.validate(), Ok(()));
+
+        // Registered portless loopback IPs permit any valid non-zero port
+        for allowed in [
+            "http://127.0.0.1/callback",
+            "http://127.0.0.1:1/callback",
+            "http://127.0.0.1:49152/callback",
+            "http://127.0.0.1:65535/callback",
+            "http://[::1]/callback",
+            "http://[::1]:1/callback",
+            "http://[::1]:54321/callback",
+            "http://[::1]:65535/callback",
+            "http://localhost/callback",
+            "com.example.desktop:/oauth/callback",
+        ] {
+            assert!(
+                dynamic_client.permits_redirect_uri(allowed),
+                "expected redirect to be permitted: {allowed}"
+            );
+        }
+
+        // Reject invalid ports, path/query/scheme/host mismatches, and localhost dynamic ports
+        for rejected in [
+            "http://127.0.0.1:0/callback",
+            "http://127.0.0.1:65536/callback",
+            "http://[::1]:0/callback",
+            "http://127.0.0.1:49152/other",
+            "http://127.0.0.1:49152/callback?extra=1",
+            "http://[::1]:49152/other",
+            "https://127.0.0.1:49152/callback",
+            "http://127.0.0.1:49152/callback#frag",
+            "http://127.0.0.1.evil.example.com:49152/callback",
+            "http://localhost:8080/callback",
+            "com.example.desktop:/oauth/other",
+        ] {
+            assert!(
+                !dynamic_client.permits_redirect_uri(rejected),
+                "expected redirect to be rejected: {rejected}"
+            );
+        }
+
+        // Fixed registered port must never allow switching ports
+        let fixed_port_client = OidcClient {
+            client_id: "desktop-app".to_string(),
+            client_name: "Desktop App".to_string(),
+            redirect_uris: vec!["http://127.0.0.1:8080/callback".to_string()],
+            client_type: OidcClientType::PublicDesktop,
+            pkce_required: true,
+            client_secret_hash: None,
+        };
+        assert!(fixed_port_client.permits_redirect_uri("http://127.0.0.1:8080/callback"));
+        assert!(!fixed_port_client.permits_redirect_uri("http://127.0.0.1:9090/callback"));
+        assert!(!fixed_port_client.permits_redirect_uri("http://127.0.0.1/callback"));
     }
 }
