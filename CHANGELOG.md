@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.1.0 — 2026-12-26
+
+### Native OIDC redirects & cross-client authorization
+
+- Hardened OIDC redirect URI validation for RFC 8252 native and web clients. Public native clients (`PublicDesktop`) now accept reverse-domain private-use URIs (such as `com.example.desktop:/oauth/callback`) and IPv6 loopback (`http://[::1]`) alongside IPv4 loopback and `localhost`, while rejecting host-boundary spoofing, userinfo (`@`), wildcards, fragments, backslashes, control or whitespace characters, and invalid or zero ports. [#37](https://github.com/ooctoo/rust-embedded-idp/pull/37)
+- Added RFC 8252 Section 7.3 ephemeral loopback port matching via `OidcClient::permits_redirect_uri`. Clients registering a portless `http://127.0.0.1` or `http://[::1]` callback can authorize with any valid non-zero runtime port while preserving exact-match verification on code exchange. Fixed registered ports and `http://localhost` remain exact-match only. [#37](https://github.com/ooctoo/rust-embedded-idp/pull/37)
+- Added opt-in cross-client source allowlisting on `CoreTenantOidcService::with_allowed_source_client_ids` so active business sessions from configured first-party source clients can authorize OIDC codes for another target client. When unconfigured, only same-client sessions are accepted. [#37](https://github.com/ooctoo/rust-embedded-idp/pull/37)
+- Upgrading from 4.0.1 requires no database migration or wire-format changes; existing configurations using malformed redirect URIs (such as wildcards, fragments, userinfo, or port `:0`) are rejected by validation. [#37](https://github.com/ooctoo/rust-embedded-idp/pull/37)
+
 ## 4.0.1 — 2026-12-12
 
 ### Getting started and contributing

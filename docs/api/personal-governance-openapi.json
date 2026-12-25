@@ -1383,7 +1383,7 @@
   },
   "info": {
     "title": "Embedded IDP V4 personal identity and tenant governance",
-    "version": "4.0.1"
+    "version": "4.1.0"
   },
   "openapi": "3.1.0",
   "paths": {
