@@ -150,6 +150,7 @@ where
                 if command.redirect_uri != code.redirect_uri {
                     return Err(StoreError::Conflict("authorization_code.redirect_uri"));
                 }
+                ensure_redirect_uri(&client, &code.redirect_uri)?;
                 client_auth::authenticate_client(
                     &client,
                     command.client_secret.as_deref(),
@@ -288,11 +289,7 @@ where
 }
 
 fn ensure_redirect_uri(client: &OidcClient, redirect_uri: &str) -> Result<(), StoreError> {
-    if client
-        .redirect_uris
-        .iter()
-        .any(|value| value == redirect_uri)
-    {
+    if client.matches_redirect_uri(redirect_uri) {
         return Ok(());
     }
 
