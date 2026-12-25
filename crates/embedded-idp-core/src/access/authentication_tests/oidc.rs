@@ -2,8 +2,8 @@ use super::*;
 impl IdTokenIssuer for Tok {
     fn issue_id_token(&self, claims: &IdTokenClaims) -> Result<SecretString, TokenError> {
         Ok(SecretString::new(format!(
-            "id/{}/{}",
-            claims.tenant_id, claims.subject_account_id
+            "id/{}/{}/{}",
+            claims.tenant_id, claims.subject_account_id, claims.audience
         )))
     }
 }
@@ -29,11 +29,18 @@ impl TenantOidcTransaction for T<'_> {
             .then(|| OidcClient {
                 client_id: client.into(),
                 client_name: "test".into(),
-                redirect_uris: vec![if self.d.confidential_client {
-                    "https://client.test/callback".into()
-                } else {
-                    "testapp://callback".into()
-                }],
+                redirect_uris: self
+                    .d
+                    .client_redirect_uris
+                    .get(client)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        vec![if self.d.confidential_client {
+                            "https://client.test/callback".into()
+                        } else {
+                            "testapp://callback".into()
+                        }]
+                    }),
                 client_type: if self.d.confidential_client {
                     OidcClientType::ConfidentialWeb
                 } else {
@@ -781,4 +788,548 @@ fn oidc_login_channel_spa_rechecks_approval_and_never_inserts_refresh() {
     assert!(oidc.exchange(run(old.code)).is_err());
     s.0.lock().unwrap().oidc_profile.as_mut().unwrap().tenant_id = "t2".into();
     assert!(oidc.authorize(actor, request).is_err());
+}
+
+fn svc_for_client(
+    client_id: &str,
+    policy: LoginTenantPolicy,
+    s: S,
+    require_device_proof: bool,
+) -> CoreTenantAuthenticationService<S, Tok, G, Dg, C, I> {
+    CoreTenantAuthenticationService::new(
+        TenancyMode::Enabled,
+        AuthConfig {
+            allow_local_registration: true,
+            access_token_ttl_secs: 60,
+            refresh_token_ttl_secs: 120,
+            session_ttl_secs: 120,
+            verification_code_ttl_secs: 60,
+            password_min_length: 8,
+            password_max_length: 128,
+        },
+        TenantLoginEntry {
+            client_id: client_id.into(),
+            login_entry: format!("{client_id}-login"),
+            policy,
+            require_device_proof,
+        },
+        s,
+        Tok,
+        G,
+        Dg,
+        C,
+        I,
+    )
+    .unwrap()
+}
+
+#[test]
+fn tenant_oidc_supports_rfc8252_dynamic_loopback_ports_and_private_use_uris() {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use sha2::{Digest, Sha256};
+
+    let s = seed();
+    {
+        let mut d = s.0.lock().unwrap();
+        d.clients.push("desktop-app".into());
+        d.client_redirect_uris.insert(
+            "desktop-app".into(),
+            vec![
+                "http://127.0.0.1/callback".into(),
+                "http://[::1]/callback".into(),
+                "com.example.desktop:/oauth/callback".into(),
+            ],
+        );
+    }
+    let policy = LoginTenantPolicy::Fixed {
+        tenant_id: "t1".into(),
+    };
+    let desktop_auth = svc_for_client("desktop-app", policy.clone(), s.clone(), false);
+    let TenantLoginOutcome::Authenticated(initial) = desktop_auth.login(login()).unwrap() else {
+        panic!()
+    };
+    let actor = desktop_auth
+        .authenticate(initial.tokens.access_token)
+        .unwrap();
+    let oidc = CoreTenantOidcService::new(
+        svc_for_client("desktop-app", policy.clone(), s.clone(), false),
+        "https://idp.example.com".into(),
+        OidcConfig {
+            authorization_code_ttl_secs: 60,
+            require_pkce_for_public_clients: true,
+        },
+        "openid profile".into(),
+        Secrets,
+    )
+    .unwrap()
+    .with_required_s256_pkce();
+
+    let verifier = "v".repeat(43);
+    let challenge = Base64UrlUnpadded::encode_string(&Sha256::digest(verifier.as_bytes()));
+    let make_req = |redirect_uri: &str| TenantAuthorizationRequest {
+        response_type: "code".into(),
+        client_id: "desktop-app".into(),
+        redirect_uri: redirect_uri.into(),
+        scope: "openid profile".into(),
+        state: Some("state-1".into()),
+        nonce: Some("nonce-1".into()),
+        code_challenge: Some(challenge.clone()),
+        code_challenge_method: Some(PkceChallengeMethod::S256),
+    };
+
+    // 1. Dynamic IPv4 loopback port: persisted with actual port, exact match required on exchange
+    let v4_runtime = "http://127.0.0.1:49152/callback";
+    let grant = oidc
+        .authorize(actor.clone(), make_req(v4_runtime))
+        .expect("dynamic IPv4 loopback port should authorize");
+    assert_eq!(grant.redirect_uri, v4_runtime);
+    assert_eq!(
+        s.0.lock()
+            .unwrap()
+            .authorizations
+            .last()
+            .unwrap()
+            .redirect_uri,
+        v4_runtime
+    );
+
+    // Mismatched port or portless redirect must fail exchange without consuming code
+    for wrong_redirect in [
+        "http://127.0.0.1:49153/callback",
+        "http://127.0.0.1/callback",
+    ] {
+        assert_eq!(
+            oidc.exchange(TenantCodeExchange {
+                browser_origin: None,
+                grant_type: "authorization_code".into(),
+                client_id: "desktop-app".into(),
+                code: grant.code.clone(),
+                redirect_uri: wrong_redirect.into(),
+                client_secret: None,
+                code_verifier: Some(SecretString::new(verifier.clone())),
+            }),
+            Err(TenantAuthError::InvalidGrant)
+        );
+    }
+    assert!(s
+        .0
+        .lock()
+        .unwrap()
+        .authorizations
+        .last()
+        .unwrap()
+        .consumed_at
+        .is_none());
+
+    let exchanged = oidc
+        .exchange(TenantCodeExchange {
+            browser_origin: None,
+            grant_type: "authorization_code".into(),
+            client_id: "desktop-app".into(),
+            code: grant.code,
+            redirect_uri: v4_runtime.into(),
+            client_secret: None,
+            code_verifier: Some(SecretString::new(verifier.clone())),
+        })
+        .expect("exact persisted runtime port should exchange");
+    assert_eq!(exchanged.login.session.client_id, "desktop-app");
+    assert_eq!(
+        exchanged.id_token.unwrap().expose_secret(),
+        "id/t1/a/desktop-app"
+    );
+
+    // 2. Dynamic IPv6 loopback port and RFC 8252 §7.1 single-slash private-use URI
+    for runtime_uri in [
+        "http://[::1]:54321/callback",
+        "com.example.desktop:/oauth/callback",
+    ] {
+        let g = oidc
+            .authorize(actor.clone(), make_req(runtime_uri))
+            .expect("RFC 8252 redirect should authorize");
+        assert_eq!(g.redirect_uri, runtime_uri);
+        assert!(oidc
+            .exchange(TenantCodeExchange {
+                browser_origin: None,
+                grant_type: "authorization_code".into(),
+                client_id: "desktop-app".into(),
+                code: g.code,
+                redirect_uri: runtime_uri.into(),
+                client_secret: None,
+                code_verifier: Some(SecretString::new(verifier.clone())),
+            })
+            .is_ok());
+    }
+
+    // 3. Reject invalid runtime redirects at authorize()
+    for bad_uri in [
+        "http://127.0.0.1:0/callback",
+        "http://[::1]:0/callback",
+        "http://127.0.0.1:49152/other",
+        "http://127.0.0.1.evil.example.com:49152/callback",
+        "http://127.0.0.1@evil.example.com/callback",
+        "http://127.0.0.1:49152/callback#frag",
+        "com.example.desktop:/oauth/callback#frag",
+        "com.example.desktop:/oauth/*",
+    ] {
+        assert_eq!(
+            oidc.authorize(actor.clone(), make_req(bad_uri)),
+            Err(TenantAuthError::InvalidAuthorization),
+            "expected invalid redirect to be rejected: {bad_uri}"
+        );
+    }
+
+    // 4. Re-validate against client registration on exchange: pinning to a fixed port rejects
+    // an outstanding code issued for another ephemeral port, and fixed port never swaps ports.
+    let pending = oidc
+        .authorize(actor.clone(), make_req("http://127.0.0.1:52000/callback"))
+        .unwrap();
+    s.0.lock().unwrap().client_redirect_uris.insert(
+        "desktop-app".into(),
+        vec!["http://127.0.0.1:8080/callback".into()],
+    );
+    assert_eq!(
+        oidc.exchange(TenantCodeExchange {
+            browser_origin: None,
+            grant_type: "authorization_code".into(),
+            client_id: "desktop-app".into(),
+            code: pending.code,
+            redirect_uri: "http://127.0.0.1:52000/callback".into(),
+            client_secret: None,
+            code_verifier: Some(SecretString::new(verifier.clone())),
+        }),
+        Err(TenantAuthError::InvalidGrant)
+    );
+    assert_eq!(
+        oidc.authorize(actor.clone(), make_req("http://127.0.0.1:9090/callback")),
+        Err(TenantAuthError::InvalidAuthorization)
+    );
+    assert!(oidc
+        .authorize(actor, make_req("http://127.0.0.1:8080/callback"))
+        .is_ok());
+}
+
+#[test]
+fn cross_client_source_allowlist_preserves_default_isolation_target_ownership_and_session_guards() {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use sha2::{Digest, Sha256};
+
+    let s = seed();
+    {
+        let mut d = s.0.lock().unwrap();
+        d.clients
+            .extend(["web-app".into(), "desktop-app".into(), "other-app".into()]);
+        d.client_redirect_uris.insert(
+            "desktop-app".into(),
+            vec![
+                "http://127.0.0.1/callback".into(),
+                "com.example.desktop:/oauth/callback".into(),
+            ],
+        );
+    }
+    let policy = LoginTenantPolicy::Fixed {
+        tenant_id: "t1".into(),
+    };
+    let web_auth = svc_for_client("web-app", policy.clone(), s.clone(), false);
+    let other_auth = svc_for_client("other-app", policy.clone(), s.clone(), false);
+    let desktop_auth = svc_for_client("desktop-app", policy.clone(), s.clone(), false);
+
+    let TenantLoginOutcome::Authenticated(web_login) = web_auth.login(login()).unwrap() else {
+        panic!()
+    };
+    let web_actor = web_auth
+        .authenticate(web_login.tokens.access_token.clone())
+        .unwrap();
+    let TenantLoginOutcome::Authenticated(other_login) = other_auth.login(login()).unwrap() else {
+        panic!()
+    };
+    let other_actor = other_auth
+        .authenticate(other_login.tokens.access_token.clone())
+        .unwrap();
+    let TenantLoginOutcome::Authenticated(desktop_login) = desktop_auth.login(login()).unwrap()
+    else {
+        panic!()
+    };
+    let desktop_actor = desktop_auth
+        .authenticate(desktop_login.tokens.access_token.clone())
+        .unwrap();
+
+    let verifier = "c".repeat(43);
+    let challenge = Base64UrlUnpadded::encode_string(&Sha256::digest(verifier.as_bytes()));
+    let request = TenantAuthorizationRequest {
+        response_type: "code".into(),
+        client_id: "desktop-app".into(),
+        redirect_uri: "http://127.0.0.1:49152/callback".into(),
+        scope: "openid profile".into(),
+        state: Some("consent-state".into()),
+        nonce: Some("consent-nonce".into()),
+        code_challenge: Some(challenge),
+        code_challenge_method: Some(PkceChallengeMethod::S256),
+    };
+
+    // 1. Default (no allowlist): cross-client web-app session is rejected; desktop-app self still works
+    let default_oidc = CoreTenantOidcService::new(
+        svc_for_client("desktop-app", policy.clone(), s.clone(), false),
+        "https://idp.example.com".into(),
+        OidcConfig {
+            authorization_code_ttl_secs: 60,
+            require_pkce_for_public_clients: true,
+        },
+        "openid profile".into(),
+        Secrets,
+    )
+    .unwrap();
+    assert_eq!(
+        default_oidc.authorize(web_actor.clone(), request.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+    assert_eq!(
+        TenantOidcAuthorizationService::authenticate(
+            &default_oidc,
+            web_login.tokens.access_token.clone()
+        ),
+        Err(TenantAuthError::InvalidSession)
+    );
+    assert!(default_oidc
+        .authorize(desktop_actor.clone(), request.clone())
+        .is_ok());
+
+    // 2. Opt-in allowlist: web-app is permitted, other-app is still rejected
+    let allowlisted_oidc = CoreTenantOidcService::new(
+        svc_for_client("desktop-app", policy.clone(), s.clone(), false),
+        "https://idp.example.com".into(),
+        OidcConfig {
+            authorization_code_ttl_secs: 60,
+            require_pkce_for_public_clients: true,
+        },
+        "openid profile".into(),
+        Secrets,
+    )
+    .unwrap()
+    .with_allowed_source_client_ids(vec!["web-app".into()]);
+
+    assert_eq!(
+        allowlisted_oidc.authorize(other_actor, request.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+    assert_eq!(
+        TenantOidcAuthorizationService::authenticate(
+            &allowlisted_oidc,
+            other_login.tokens.access_token
+        ),
+        Err(TenantAuthError::InvalidSession)
+    );
+    let authed_web_actor = TenantOidcAuthorizationService::authenticate(
+        &allowlisted_oidc,
+        web_login.tokens.access_token.clone(),
+    )
+    .expect("allowlisted source bearer should authenticate for OIDC authorize");
+    assert_eq!(authed_web_actor, web_actor);
+
+    let grant = allowlisted_oidc
+        .authorize(web_actor.clone(), request.clone())
+        .expect("allowlisted first-party web session should authorize desktop client");
+    assert_eq!(grant.redirect_uri, "http://127.0.0.1:49152/callback");
+
+    let exchanged = allowlisted_oidc
+        .exchange(TenantCodeExchange {
+            browser_origin: None,
+            grant_type: "authorization_code".into(),
+            client_id: "desktop-app".into(),
+            code: grant.code,
+            redirect_uri: "http://127.0.0.1:49152/callback".into(),
+            client_secret: None,
+            code_verifier: Some(SecretString::new(verifier.clone())),
+        })
+        .expect("cross-client code exchange should succeed");
+
+    // Issued session, access token, refresh token, and ID token strictly belong to desktop-app
+    assert_eq!(exchanged.login.session.client_id, "desktop-app");
+    assert_eq!(exchanged.login.session.device_id, None);
+    assert_eq!(
+        exchanged.login.session.scope.as_deref(),
+        Some("openid profile")
+    );
+    assert_eq!(
+        exchanged.id_token.as_ref().unwrap().expose_secret(),
+        "id/t1/a/desktop-app"
+    );
+    assert!(desktop_auth
+        .authenticate(exchanged.login.tokens.access_token.clone())
+        .is_ok());
+    assert_eq!(
+        web_auth.authenticate(exchanged.login.tokens.access_token.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+    let desktop_refresh = exchanged.login.tokens.refresh_token.clone().unwrap();
+    assert_eq!(
+        web_auth.refresh_ordinary(desktop_refresh.clone()),
+        Err(TenantAuthError::InvalidRefresh)
+    );
+    assert!(matches!(
+        desktop_auth.refresh_ordinary(desktop_refresh),
+        Ok(TenantRefreshOutcome::Rotated { ref session, .. }) if session.client_id == "desktop-app"
+    ));
+
+    // OIDC resource endpoints on desktop-app still reject web-app's access token
+    assert_eq!(
+        allowlisted_oidc.user_info(web_login.tokens.access_token.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+
+    // 3. Revoked source session between authorize() and exchange() must fail without consuming code
+    let pending_for_revoke = allowlisted_oidc
+        .authorize(web_actor.clone(), request.clone())
+        .unwrap();
+    s.0.lock()
+        .unwrap()
+        .sessions
+        .iter_mut()
+        .find(|sess| sess.id == web_actor.session_id)
+        .unwrap()
+        .status = SessionStatus::Revoked;
+    assert_eq!(
+        allowlisted_oidc.authorize(web_actor.clone(), request.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+    assert_eq!(
+        allowlisted_oidc.exchange(TenantCodeExchange {
+            browser_origin: None,
+            grant_type: "authorization_code".into(),
+            client_id: "desktop-app".into(),
+            code: pending_for_revoke.code,
+            redirect_uri: "http://127.0.0.1:49152/callback".into(),
+            client_secret: None,
+            code_verifier: Some(SecretString::new(verifier.clone())),
+        }),
+        Err(TenantAuthError::InvalidSession)
+    );
+
+    // 4. Expired source session must fail at authorize() and exchange()
+    {
+        let mut d = s.0.lock().unwrap();
+        let sess = d
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id == web_actor.session_id)
+            .unwrap();
+        sess.status = SessionStatus::Active;
+        sess.expires_at = C.now();
+    }
+    assert_eq!(
+        allowlisted_oidc.authorize(web_actor.clone(), request.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+
+    // Restore active web session for device_id & purpose checks
+    {
+        let mut d = s.0.lock().unwrap();
+        let sess = d
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id == web_actor.session_id)
+            .unwrap();
+        sess.expires_at = C.now() + Duration::from_secs(120);
+    }
+
+    // 5. Device-bound source session is rejected at authorize() and exchange()
+    let pending_for_device = allowlisted_oidc
+        .authorize(web_actor.clone(), request.clone())
+        .unwrap();
+    {
+        let mut d = s.0.lock().unwrap();
+        let sess = d
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id == web_actor.session_id)
+            .unwrap();
+        sess.device_id = Some("dev-web-1".into());
+    }
+    assert_eq!(
+        allowlisted_oidc.authorize(web_actor.clone(), request.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+    assert_eq!(
+        allowlisted_oidc.exchange(TenantCodeExchange {
+            browser_origin: None,
+            grant_type: "authorization_code".into(),
+            client_id: "desktop-app".into(),
+            code: pending_for_device.code,
+            redirect_uri: "http://127.0.0.1:49152/callback".into(),
+            client_secret: None,
+            code_verifier: Some(SecretString::new(verifier.clone())),
+        }),
+        Err(TenantAuthError::DeviceProofRequired)
+    );
+
+    // 6. Target requiring device proof rejects device-less cross-client source session
+    {
+        let mut d = s.0.lock().unwrap();
+        let sess = d
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id == web_actor.session_id)
+            .unwrap();
+        sess.device_id = None;
+    }
+    let proof_required_oidc = CoreTenantOidcService::new(
+        svc_for_client("desktop-app", policy.clone(), s.clone(), true),
+        "https://idp.example.com".into(),
+        OidcConfig {
+            authorization_code_ttl_secs: 60,
+            require_pkce_for_public_clients: true,
+        },
+        "openid profile".into(),
+        Secrets,
+    )
+    .unwrap()
+    .with_allowed_source_client_ids(vec!["web-app".into()]);
+    assert_eq!(
+        proof_required_oidc.authorize(web_actor.clone(), request.clone()),
+        Err(TenantAuthError::DeviceProofRequired)
+    );
+
+    // 7. Management-purpose source session is rejected even if client_id is in allowlist
+    {
+        let mut d = s.0.lock().unwrap();
+        let sess = d
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id == web_actor.session_id)
+            .unwrap();
+        sess.purpose = AccessTokenPurpose::Management;
+    }
+    assert_eq!(
+        allowlisted_oidc.authorize(web_actor.clone(), request.clone()),
+        Err(TenantAuthError::InvalidSession)
+    );
+
+    // 8. Restricted short-lived browser source session is still rejected under browser isolation
+    {
+        let mut d = s.0.lock().unwrap();
+        let sess = d
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id == web_actor.session_id)
+            .unwrap();
+        sess.purpose = AccessTokenPurpose::Business;
+        sess.expires_at = sess.created_at + Duration::from_secs(60);
+    }
+    let isolated_oidc = CoreTenantOidcService::new(
+        svc_for_client("desktop-app", policy, s, false)
+            .with_restricted_browser_isolation(120)
+            .unwrap(),
+        "https://idp.example.com".into(),
+        OidcConfig {
+            authorization_code_ttl_secs: 60,
+            require_pkce_for_public_clients: true,
+        },
+        "openid profile".into(),
+        Secrets,
+    )
+    .unwrap()
+    .with_allowed_source_client_ids(vec!["web-app".into()]);
+    assert_eq!(
+        isolated_oidc.authorize(web_actor, request),
+        Err(TenantAuthError::InvalidSession)
+    );
 }

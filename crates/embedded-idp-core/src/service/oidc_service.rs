@@ -150,6 +150,7 @@ where
                 if command.redirect_uri != code.redirect_uri {
                     return Err(StoreError::Conflict("authorization_code.redirect_uri"));
                 }
+                ensure_redirect_uri(&client, &code.redirect_uri)?;
                 client_auth::authenticate_client(
                     &client,
                     command.client_secret.as_deref(),
@@ -288,11 +289,7 @@ where
 }
 
 fn ensure_redirect_uri(client: &OidcClient, redirect_uri: &str) -> Result<(), StoreError> {
-    if client
-        .redirect_uris
-        .iter()
-        .any(|value| value == redirect_uri)
-    {
+    if client.permits_redirect_uri(redirect_uri) {
         return Ok(());
     }
 
@@ -745,6 +742,17 @@ mod tests {
     impl ClientStore for TestStoreTx<'_> {
         fn find_client(&mut self, client_id: &str) -> Result<Option<OidcClient>, StoreError> {
             let client = match client_id {
+                "desktop-dynamic" => OidcClient {
+                    client_id: client_id.to_string(),
+                    client_name: "Desktop Dynamic".to_string(),
+                    redirect_uris: vec![
+                        "http://127.0.0.1/callback".to_string(),
+                        "http://[::1]/callback".to_string(),
+                    ],
+                    client_type: OidcClientType::PublicDesktop,
+                    pkce_required: true,
+                    client_secret_hash: None,
+                },
                 "web-app" => OidcClient {
                     client_id: client_id.to_string(),
                     client_name: "Web".to_string(),
@@ -1216,5 +1224,64 @@ mod tests {
         });
 
         assert_eq!(result, Err(ServiceError::InvalidClientAuthentication));
+    }
+
+    #[test]
+    fn rfc8252_loopback_dynamic_port_persists_runtime_uri_and_requires_exact_exchange_match() {
+        let service = service();
+        let started = service
+            .start_authorization(StartAuthorizationCommand {
+                subject_account_id: "acct-1".to_string(),
+                response_type: "code".to_string(),
+                client_id: "desktop-dynamic".to_string(),
+                redirect_uri: "http://127.0.0.1:51234/callback".to_string(),
+                scope: Some("openid".to_string()),
+                state: Some("state-1".to_string()),
+                code_challenge: Some("verifier-1".to_string()),
+                code_challenge_method: Some("plain".to_string()),
+                nonce: None,
+            })
+            .expect("dynamic IPv4 loopback port should authorize");
+        assert_eq!(started.redirect_uri, "http://127.0.0.1:51234/callback");
+
+        assert_eq!(
+            service.exchange_authorization_code(ExchangeAuthorizationCodeCommand {
+                grant_type: "authorization_code".to_string(),
+                code: started.authorization_code.clone(),
+                redirect_uri: "http://127.0.0.1:51235/callback".to_string(),
+                client_id: "desktop-dynamic".to_string(),
+                client_secret: None,
+                code_verifier: Some("verifier-1".to_string()),
+            }),
+            Err(ServiceError::RedirectUriMismatch)
+        );
+
+        let exchanged = service
+            .exchange_authorization_code(ExchangeAuthorizationCodeCommand {
+                grant_type: "authorization_code".to_string(),
+                code: started.authorization_code,
+                redirect_uri: "http://127.0.0.1:51234/callback".to_string(),
+                client_id: "desktop-dynamic".to_string(),
+                client_secret: None,
+                code_verifier: Some("verifier-1".to_string()),
+            })
+            .expect("exact persisted runtime redirect URI should exchange");
+        assert_eq!(exchanged.subject_account_id, "acct-1");
+
+        // Fixed registered port rejects switching to a different port
+        assert_eq!(
+            service.start_authorization(StartAuthorizationCommand {
+                subject_account_id: "acct-1".to_string(),
+                response_type: "code".to_string(),
+                client_id: "desktop-app".to_string(),
+                redirect_uri: "http://127.0.0.1:59999/callback".to_string(),
+                scope: Some("openid".to_string()),
+                state: None,
+                code_challenge: Some("verifier-1".to_string()),
+                code_challenge_method: Some("plain".to_string()),
+                nonce: None,
+            }),
+            Err(ServiceError::RedirectUriMismatch)
+        );
     }
 }

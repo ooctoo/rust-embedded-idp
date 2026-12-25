@@ -532,4 +532,156 @@ mod tests {
         assert_eq!(pairs[2], ("state".into(), state.into()));
         assert!(!result.contains('#'));
     }
+
+    #[tokio::test]
+    async fn oidc_http_authorize_and_exchange_preserve_ephemeral_loopback_port() {
+        use std::sync::Mutex;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        #[derive(Default)]
+        struct LoopbackOidc {
+            issued_redirect: Mutex<Option<String>>,
+        }
+        impl TenantOidcAuthorizationService for LoopbackOidc {
+            fn authenticate(&self, access: SecretString) -> Result<AccessActor, TenantAuthError> {
+                if access.expose_secret() != "web-bearer-token" {
+                    return Err(TenantAuthError::InvalidSession);
+                }
+                Ok(AccessActor {
+                    tenant_id: "t1".into(),
+                    subject_id: "acct-1".into(),
+                    session_id: "sess-web-1".into(),
+                })
+            }
+            fn authorize(
+                &self,
+                _actor: AccessActor,
+                request: TenantAuthorizationRequest,
+            ) -> Result<TenantAuthorizationResult, TenantAuthError> {
+                let client = embedded_idp_core::OidcClient {
+                    client_id: "desktop-app".into(),
+                    client_name: "Desktop App".into(),
+                    redirect_uris: vec![
+                        "http://127.0.0.1/callback".into(),
+                        "com.example.desktop:/oauth/callback".into(),
+                    ],
+                    client_type: embedded_idp_core::OidcClientType::PublicDesktop,
+                    pkce_required: true,
+                    client_secret_hash: None,
+                };
+                if request.client_id != client.client_id
+                    || !client.permits_redirect_uri(&request.redirect_uri)
+                {
+                    return Err(TenantAuthError::InvalidAuthorization);
+                }
+                *self.issued_redirect.lock().unwrap() = Some(request.redirect_uri.clone());
+                Ok(TenantAuthorizationResult {
+                    code: SecretString::new("code-ephemeral-1"),
+                    tenant_id: "t1".into(),
+                    redirect_uri: request.redirect_uri,
+                    state: request.state,
+                    expires_at: UNIX_EPOCH + Duration::from_secs(2000),
+                })
+            }
+            fn exchange(
+                &self,
+                command: TenantCodeExchange,
+                _proof: Option<TenantAuthenticationProof>,
+            ) -> Result<TenantCodeExchangeResult, TenantAuthError> {
+                let persisted = self.issued_redirect.lock().unwrap().clone();
+                if persisted.as_deref() != Some(command.redirect_uri.as_str()) {
+                    return Err(TenantAuthError::InvalidGrant);
+                }
+                let now = UNIX_EPOCH + Duration::from_secs(1000);
+                Ok(TenantCodeExchangeResult {
+                    browser_origin: None,
+                    id_token: Some(SecretString::new("id-token-desktop")),
+                    scope: "openid".into(),
+                    login: TenantOidcLogin {
+                        session: TenantSession {
+                            purpose: embedded_idp_core::AccessTokenPurpose::Business,
+                            tenant_id: "t1".into(),
+                            id: "sess-desktop-1".into(),
+                            account_id: "acct-1".into(),
+                            client_id: "desktop-app".into(),
+                            device_id: None,
+                            scope: Some("openid".into()),
+                            authenticated_at: now,
+                            status: embedded_idp_core::SessionStatus::Active,
+                            created_at: now,
+                            expires_at: now + Duration::from_secs(300),
+                            refresh_token_version: 1,
+                        },
+                        tokens: TenantOidcTokens {
+                            access_token: SecretString::new("access-token-desktop"),
+                            access_expires_at: now + Duration::from_secs(300),
+                            refresh_token: Some(SecretString::new("refresh-token-desktop")),
+                            refresh_token_version: 1,
+                        },
+                    },
+                })
+            }
+        }
+
+        let app = Router::new().nest(
+            "/api",
+            tenant_oidc_authorization_router(
+                Arc::new(LoopbackOidc::default()),
+                TenantOidcHttpConfig::new("desktop-api", "/api/oidc/token").unwrap(),
+            ),
+        );
+
+        let auth_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/oidc/authorize?response_type=code&client_id=desktop-app&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&scope=openid&state=st-1&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256")
+                    .header(header::AUTHORIZATION, "Bearer web-bearer-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth_response.status(), StatusCode::TEMPORARY_REDIRECT);
+        let location = auth_response.headers()[header::LOCATION].to_str().unwrap();
+        assert!(
+            location
+                .starts_with("http://127.0.0.1:49152/callback?code=code-ephemeral-1&state=st-1"),
+            "unexpected redirect location: {location}"
+        );
+
+        // Wrong port on exchange is rejected with 400 invalid_grant
+        let wrong_port = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/oidc/token")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(
+                        "grant_type=authorization_code&client_id=desktop-app&code=code-ephemeral-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A49153%2Fcallback&code_verifier=verifier",
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong_port.status(), StatusCode::BAD_REQUEST);
+
+        // Exact persisted port succeeds
+        let ok_exchange = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/oidc/token")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(
+                        "grant_type=authorization_code&client_id=desktop-app&code=code-ephemeral-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Fcallback&code_verifier=verifier",
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_exchange.status(), StatusCode::OK);
+    }
 }
