@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.1 — 2026-12-26
+
+- Added RFC 8252 native OIDC redirect URI validation and matching (`OidcClient::matches_redirect_uri`), supporting ephemeral non-zero ports on portless loopback IP (`http://127.0.0.1` and `http://[::1]`) registrations and RFC 8252 dotted lowercase private-use schemes (`scheme:/path`) alongside existing `scheme://` URIs ([#38](https://github.com/ooctoo/rust-embedded-idp/pull/38)).
+- Added opt-in cross-client OIDC authorization source allowlisting (`CoreTenantOidcService::with_allowed_source_client_ids`) so explicitly listed first-party business source clients can authorize a target OIDC client while keeping same-client-only authorization as the default ([#38](https://github.com/ooctoo/rust-embedded-idp/pull/38)).
+- Compatibility release on the `release/3.0` (`tenant_v6`) line with no database schema changes.
+
 ## 3.0.0 — 2026-10-09
 
 ### Device scan login milestone
