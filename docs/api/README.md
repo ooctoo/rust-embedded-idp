@@ -1,6 +1,6 @@
 # A03 普通业务接口合同
 
-修订4第二批（核查日期 2026-10-25）。软件版本 3.1.0；合同是 **OpenAPI 3.1.0**，直接使用 utoipa 的实际序列化版本，没有改写版本字符串。
+修订4第二批（核查日期 2026-10-25）。软件版本 3.1.1；合同是 **OpenAPI 3.1.0**，直接使用 utoipa 的实际序列化版本，没有改写版本字符串。
 
 - 唯一合同源：[openapi.rs](../../crates/embedded-idp-axum/src/openapi.rs)。HTTP本地投影使用ToSchema；操作/条件及安全组合显式维护，再交给utoipa的类型化Paths/OpenApi序列化。没有给Core增加Serde/ToSchema或文档依赖。
 - 制品：[business-openapi.json](business-openapi.json)。17项普通业务操作的模块根条件目录；不是任意宿主都暴露全部路径，也不是历史API schema全集。

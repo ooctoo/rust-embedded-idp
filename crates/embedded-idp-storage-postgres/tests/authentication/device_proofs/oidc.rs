@@ -326,7 +326,13 @@ fn tenant_oidc_proof_and_code_roll_back_on_signing_and_database_failures() {
                 .login_with_proof(password(), proof, &devices)
                 .unwrap(),
         );
-        let svc = oidc(&db, tenant, false);
+        // Opting in to other sources must preserve same-client device proof exchange.
+        let svc = oidc(&db, tenant, false).with_allowed_source_client_ids(vec!["other".into()]);
+        assert_eq!(
+            TenantOidcAuthorizationService::authenticate(&svc, initial.tokens.access_token)
+                .unwrap(),
+            actor(&initial.session)
+        );
         let grant = svc
             .authorize(actor(&initial.session), request("openid"))
             .unwrap();
