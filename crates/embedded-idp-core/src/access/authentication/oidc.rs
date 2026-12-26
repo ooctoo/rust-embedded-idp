@@ -93,6 +93,7 @@ pub struct CoreTenantOidcService<S, T, G, D, C, I, V> {
     allowed_scopes: String,
     client_secrets: V,
     require_s256_pkce: bool,
+    allowed_source_client_ids: Vec<String>,
 }
 impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
     /// Opt-in authorization-code policy for hosts requiring S256 for every client.
@@ -100,6 +101,24 @@ impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
     pub fn with_required_s256_pkce(mut self) -> Self {
         self.require_s256_pkce = true;
         self
+    }
+    /// Opt-in allowlist of first-party source client IDs whose active business
+    /// sessions may authorize this target OIDC client. When omitted (default),
+    /// only sessions belonging to the target client itself are accepted.
+    pub fn with_allowed_source_client_ids(mut self, client_ids: Vec<String>) -> Self {
+        self.allowed_source_client_ids = client_ids;
+        self
+    }
+    fn is_allowed_source_client(&self, client_id: &str) -> bool {
+        if client_id == self.auth.entry.client_id {
+            return true;
+        }
+        self.auth.purpose == AccessTokenPurpose::Business
+            && !client_id.trim().is_empty()
+            && self
+                .allowed_source_client_ids
+                .iter()
+                .any(|allowed| allowed == client_id)
     }
     pub fn new(
         auth: CoreTenantAuthenticationService<S, T, G, D, C, I>,
@@ -122,6 +141,7 @@ impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
             allowed_scopes,
             client_secrets,
             require_s256_pkce: false,
+            allowed_source_client_ids: Vec::new(),
         })
     }
 }
@@ -178,11 +198,11 @@ where
                 return Err(TenantAuthError::InvalidSession);
             }
             let client = self.client(tx)?;
-            if !client.redirect_uris.contains(&request.redirect_uri) {
+            if !client.matches_redirect_uri(&request.redirect_uri) {
                 return Err(TenantAuthError::InvalidAuthorization);
             }
             let method = authorize_pkce(&client, &self.config, &request)?;
-            let source = self.auth.active_session(
+            let source = self.active_source_session(
                 tx,
                 &actor.tenant_id,
                 &actor.session_id,
@@ -255,6 +275,125 @@ where
         }
         Ok(client)
     }
+    fn require_source_session_identity(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        session: &TenantSession,
+        tenant: &str,
+        session_id: &str,
+        account: &str,
+        now: SystemTime,
+    ) -> Result<(), TenantAuthError> {
+        if !self.auth.require_member(tx, tenant, account)? {
+            return Err(TenantAuthError::InvalidSession);
+        }
+        let cross_client = session.client_id != self.auth.entry.client_id;
+        if session.purpose != self.auth.purpose
+            || (cross_client && session.purpose != AccessTokenPurpose::Business)
+            || (self.auth.purpose == AccessTokenPurpose::Management && session.device_id.is_some())
+            || session.tenant_id != tenant
+            || session.id != session_id
+            || session.account_id != account
+            || !self.is_allowed_source_client(&session.client_id)
+            || session.status != SessionStatus::Active
+            || session.authenticated_at > session.created_at
+            || session.created_at > now
+            || session.expires_at <= now
+        {
+            return Err(TenantAuthError::InvalidSession);
+        }
+        Ok(())
+    }
+    fn active_source_session(
+        &self,
+        tx: &mut impl TenantAuthTransaction,
+        tenant: &str,
+        session_id: &str,
+        account: &str,
+        now: SystemTime,
+    ) -> Result<TenantSession, TenantAuthError> {
+        let session = tx
+            .session(tenant, session_id)?
+            .ok_or(TenantAuthError::InvalidSession)?;
+        self.require_source_session_identity(tx, &session, tenant, session_id, account, now)?;
+        if let Some(device) = &session.device_id {
+            let authority = tx
+                .session_device(tenant, account, device)?
+                .ok_or(TenantAuthError::InvalidSession)?;
+            authority.validate(tenant, account, device, &session.client_id)?;
+        } else if self.auth.entry.require_device_proof {
+            return Err(TenantAuthError::DeviceProofRequired);
+        }
+        let checked_at = self.auth.clock.now();
+        if session.created_at > checked_at || session.expires_at <= checked_at {
+            return Err(TenantAuthError::InvalidSession);
+        }
+        Ok(session)
+    }
+    pub(super) fn authenticate_source(
+        &self,
+        access: SecretString,
+    ) -> Result<AccessActor, TenantAuthError> {
+        if self.allowed_source_client_ids.is_empty() {
+            let token = self.auth.validate_token(&access)?;
+            return self
+                .auth
+                .store
+                .auth_transaction(self.auth.mode, |tx| self.auth.locked_token(tx, &token));
+        }
+        let now = self.auth.clock.now();
+        let token = self
+            .auth
+            .tokens
+            .validate_access_token(access.expose_secret(), now)?
+            .ok_or(TenantAuthError::InvalidSession)?;
+        let cross_client = token.client_id != self.auth.entry.client_id;
+        if self.auth.validate_login_tenant(&token.tenant_id).is_err()
+            || token.purpose != self.auth.purpose
+            || (cross_client && token.purpose != AccessTokenPurpose::Business)
+            || !self.is_allowed_source_client(&token.client_id)
+            || token.issued_at > now
+            || token.expires_at <= now
+        {
+            return Err(TenantAuthError::InvalidSession);
+        }
+        self.auth.store.auth_transaction(self.auth.mode, |tx| {
+            tx.lock_tenants(&[token.tenant_id.clone()])?;
+            let account = tx
+                .lock_account(&token.subject_account_id)?
+                .ok_or(TenantAuthError::InvalidSession)?;
+            let now = self.auth.clock.now();
+            if !account.active
+                || account.id != token.subject_account_id
+                || token.expires_at <= now
+                || !tx.client_exists(&token.client_id)?
+            {
+                return Err(TenantAuthError::InvalidSession);
+            }
+            let session = self.active_source_session(
+                tx,
+                &token.tenant_id,
+                &token.session_id,
+                &account.id,
+                now,
+            )?;
+            if session.client_id != token.client_id
+                || token.issued_at < session.created_at
+                || token.expires_at > session.expires_at
+                || session
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| token.scope.as_ref() != Some(scope))
+            {
+                return Err(TenantAuthError::InvalidSession);
+            }
+            Ok(AccessActor {
+                tenant_id: token.tenant_id.clone(),
+                subject_id: account.id,
+                session_id: session.id,
+            })
+        })
+    }
     fn exchange_with_device_step(
         &self,
         command: TenantCodeExchange,
@@ -303,7 +442,7 @@ where
                 return Err(TenantAuthError::InvalidGrant);
             }
             let client = self.client(tx)?;
-            if !client.redirect_uris.contains(&code.redirect_uri)
+            if !client.matches_redirect_uri(&code.redirect_uri)
                 || !scope_subset(&code.scope, &self.allowed_scopes)
             {
                 return Err(TenantAuthError::InvalidGrant);
@@ -333,7 +472,7 @@ where
             let source = tx
                 .session(&code.tenant_id, &code.source_session_id)?
                 .ok_or(TenantAuthError::InvalidGrant)?;
-            self.auth.require_session_identity(
+            self.require_source_session_identity(
                 tx,
                 &source,
                 &code.tenant_id,

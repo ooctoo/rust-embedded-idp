@@ -326,7 +326,7 @@ checksum = "e079f19b08ca6239f47f8ba8509c11cf3ea30095831f7fed61441475edd8c449"
 
 [[package]]
 name = "embedded-idp-app"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "axum",
  "base64ct",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "embedded-idp-axum"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "axum",
  "base64ct",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "embedded-idp-core"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "argon2",
  "base64ct",
@@ -377,11 +377,11 @@ dependencies = [
 
 [[package]]
 name = "embedded-idp-email"
-version = "3.1.0"
+version = "3.1.1"
 
 [[package]]
 name = "embedded-idp-no-tenant-host"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "axum",
  "embedded-idp-axum",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "embedded-idp-security"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "base64ct",
  "embedded-idp-core",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "embedded-idp-storage-postgres"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "axum",
  "base64ct",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "embedded-idp-tenant-host"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "axum",
  "base64ct",

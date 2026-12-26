@@ -46,7 +46,7 @@ where
     Z: IdGenerator + Send + Sync,
 {
     fn authenticate(&self, access: SecretString) -> Result<AccessActor, TenantAuthError> {
-        self.oidc.auth.authenticate(access)
+        self.oidc.authenticate_source(access)
     }
     fn authorize(
         &self,
@@ -82,7 +82,7 @@ where
     V: ClientSecretVerifier + Send + Sync,
 {
     fn authenticate(&self, access: SecretString) -> Result<AccessActor, TenantAuthError> {
-        self.auth.authenticate(access)
+        self.authenticate_source(access)
     }
     fn authorize(
         &self,

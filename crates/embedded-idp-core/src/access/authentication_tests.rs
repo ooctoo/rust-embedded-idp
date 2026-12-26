@@ -18,6 +18,7 @@ struct D {
     tenants: BTreeMap<String, Tenant>,
     members: Vec<TenantMembership>,
     clients: Vec<String>,
+    custom_clients: BTreeMap<String, OidcClient>,
     sessions: Vec<TenantSession>,
     refreshes: Vec<TenantRefreshRecord>,
     authorizations: Vec<TenantAuthorizationCode>,
@@ -292,10 +293,12 @@ impl AccessTokenValidator for Tok {
         }))
     }
 }
-fn svc_mode_with_proof(
+fn svc_client_with_proof(
     mode: TenancyMode,
     policy: LoginTenantPolicy,
     s: S,
+    client_id: &str,
+    login_entry: &str,
     require_device_proof: bool,
 ) -> CoreTenantAuthenticationService<S, Tok, G, Dg, C, I> {
     CoreTenantAuthenticationService::new(
@@ -310,8 +313,8 @@ fn svc_mode_with_proof(
             password_max_length: 128,
         },
         TenantLoginEntry {
-            client_id: "web".into(),
-            login_entry: "login".into(),
+            client_id: client_id.into(),
+            login_entry: login_entry.into(),
             policy,
             require_device_proof,
         },
@@ -323,6 +326,14 @@ fn svc_mode_with_proof(
         I,
     )
     .unwrap()
+}
+fn svc_mode_with_proof(
+    mode: TenancyMode,
+    policy: LoginTenantPolicy,
+    s: S,
+    require_device_proof: bool,
+) -> CoreTenantAuthenticationService<S, Tok, G, Dg, C, I> {
+    svc_client_with_proof(mode, policy, s, "web", "login", require_device_proof)
 }
 fn svc_mode(
     mode: TenancyMode,
@@ -370,6 +381,7 @@ fn seed() -> S {
         tenants,
         members,
         clients: vec!["web".into()],
+        custom_clients: BTreeMap::new(),
         sessions: vec![],
         refreshes: vec![],
         authorizations: vec![],
