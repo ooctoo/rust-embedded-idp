@@ -102,9 +102,9 @@ impl<S, T, G, D, C, I, V> CoreTenantOidcService<S, T, G, D, C, I, V> {
         self.require_s256_pkce = true;
         self
     }
-    /// Opt-in allowlist of first-party source client IDs whose active business
-    /// sessions may authorize this target OIDC client. When omitted (default),
-    /// only sessions belonging to the target client itself are accepted.
+    /// Allow active business sessions without a device binding from these first-party
+    /// clients. Device-bound sessions can only authorize their own client.
+    /// By default, only same-client sessions are accepted.
     pub fn with_allowed_source_client_ids(mut self, client_ids: Vec<String>) -> Self {
         self.allowed_source_client_ids = client_ids;
         self
@@ -290,6 +290,7 @@ where
         let cross_client = session.client_id != self.auth.entry.client_id;
         if session.purpose != self.auth.purpose
             || (cross_client && session.purpose != AccessTokenPurpose::Business)
+            || (cross_client && session.device_id.is_some())
             || (self.auth.purpose == AccessTokenPurpose::Management && session.device_id.is_some())
             || session.tenant_id != tenant
             || session.id != session_id

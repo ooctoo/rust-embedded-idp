@@ -3,7 +3,7 @@
 ## 3.1.1 — 2026-12-26
 
 - Backported [#38](https://github.com/ooctoo/rust-embedded-idp/pull/38) to 3.1.x. Portless HTTP loopback IP registrations accept a runtime port on the same IP, path and query. Native clients can also register dotted lowercase private-use schemes such as `com.example.app:/callback`. Code exchange still requires the exact redirect URI used at authorization.
-- Added `CoreTenantOidcService::with_allowed_source_client_ids` for hosts that explicitly trust first-party business sessions from other clients. The default remains same-client only.
+- Added `CoreTenantOidcService::with_allowed_source_client_ids` for hosts that explicitly trust first-party business sessions from other clients. Device-bound sessions remain restricted to their own client. The default remains same-client only.
 - Retained the 3.1.0 signing defaults, opt-in ML-DSA-44 policies and database layouts. See the [upgrade notes](docs/releases/3.1.1.md) for redirect registration checks.
 
 ## 3.1.0 — 2026-12-05

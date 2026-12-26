@@ -975,6 +975,7 @@ fn cross_client_authorization_requires_opt_in_allowlist_and_isolates_target_clie
         })
         .unwrap();
     assert_eq!(exchanged.login.session.client_id, "desktop-app");
+    assert!(exchanged.login.session.device_id.is_none());
     assert_ne!(exchanged.login.session.id, web_login.session.id);
     assert_eq!(exchanged.scope, "openid profile");
     assert_eq!(
@@ -1196,7 +1197,7 @@ fn cross_client_authorization_preserves_expiry_revocation_and_device_checks() {
         Err(TenantAuthError::DeviceProofRequired)
     );
 
-    // 4. Source session bound to a device enforces device authority on authorize and proof on exchange.
+    // 4. A source device belongs to web-app and cannot authorize desktop-app.
     let key_id = {
         use base64ct::{Base64UrlUnpadded, Encoding};
         Base64UrlUnpadded::encode_string(&[7; 32])
@@ -1238,21 +1239,30 @@ fn cross_client_authorization_preserves_expiry_revocation_and_device_checks() {
         Err(TenantAuthError::InvalidSession)
     );
 
-    // Active device on source session passes authorize, but plain exchange requires device proof.
+    // Even an active binding is only usable by its own client.
     {
         let mut d = s.0.lock().unwrap();
         d.proof_devices[0].status = DeviceStatus::Active;
     }
-    let device_grant = oidc.authorize(web_actor, request.clone()).unwrap();
     assert_eq!(
-        oidc.exchange(TenantCodeExchange {
-            grant_type: "authorization_code".into(),
-            client_id: "desktop-app".into(),
-            code: device_grant.code,
-            redirect_uri: request.redirect_uri,
-            client_secret: None,
-            code_verifier: Some(SecretString::new(verifier)),
-        }),
-        Err(TenantAuthError::DeviceProofRequired)
+        web_auth
+            .authenticate(web_login.tokens.access_token.clone())
+            .unwrap(),
+        web_actor
     );
+    let before = s.0.lock().unwrap().authorizations.len();
+    for target in [&oidc, &proof_required_oidc] {
+        assert_eq!(
+            target.authorize(web_actor.clone(), request.clone()),
+            Err(TenantAuthError::InvalidSession)
+        );
+        assert_eq!(
+            TenantOidcAuthorizationService::authenticate(
+                target,
+                web_login.tokens.access_token.clone()
+            ),
+            Err(TenantAuthError::InvalidSession)
+        );
+    }
+    assert_eq!(s.0.lock().unwrap().authorizations.len(), before);
 }
